@@ -35,9 +35,10 @@ type App struct {
 	ChooseFolder func(message string) (string, error)
 	// Reveal shows a file or folder in the file manager: cswap's `open -R`.
 	Reveal func(path string) error
-	// KeepAwake keeps the Mac from idle sleep until release is called:
-	// mygo.Power.KeepAwake in the app. nil hides Keep Mac Awake.
-	KeepAwake func(reason string) (release func())
+	// KeepAwake keeps the Mac from idle sleep, and with display the display
+	// from turning off, until release is called: mygo.Power.KeepAwake in the
+	// app. nil hides Keep Mac Awake.
+	KeepAwake func(reason string, display bool) (release func())
 	// OpenPath opens a file with its default app, where the user edits it.
 	OpenPath func(path string) error
 	// LogPath is the app's log, which the menu bar opens; "" for none.
@@ -118,12 +119,19 @@ func (a *App) View(c *ui.Context) {
 				ui.SidebarItem(c, "cleanup", iconCleanup, "Cleanup")
 			}).Grow(1).Background(pal.ground) // the sidebar paints its own Surface otherwise
 			if a.KeepAwake != nil {
-				on := a.awake != nil
-				ui.Checkbox(c, &on, "Keep Mac awake").Margin(12).Tooltip("The display may still turn off. Closing the lid still sleeps the Mac.")
-				if on != (a.awake != nil) {
-					a.setAwake(on)
-					a.Update(func() {}) // main redraws the menu bar only in Update
-				}
+				ui.Column(c).Margin(12).Gap(8).Children(func() {
+					on, display := a.awake != nil, a.prefs.KeepDisplay
+					ui.Checkbox(c, &on, "Keep Mac awake").Tooltip("Closing the lid still sleeps the Mac.")
+					ui.Checkbox(c, &display, "Keep display on").Margin(0, 0, 0, 22).Tooltip("The display stays on, so the screen does not lock.")
+					if on != (a.awake != nil) {
+						a.setAwake(on)
+						a.Update(func() {}) // main redraws the menu bar only in Update
+					}
+					if display != a.prefs.KeepDisplay {
+						a.setKeepDisplay(display)
+						a.Update(func() {})
+					}
+				})
 			}
 		}).Width(200).Background(pal.ground)
 		ui.Divider(c)

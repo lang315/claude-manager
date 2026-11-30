@@ -450,15 +450,76 @@ func TestTrayTipLeavesOutAWindowNotRead(t *testing.T) {
 
 // fakeAwake counts held activities.
 func fakeAwake(l *lim) *int {
-	held := 0
-	l.a.KeepAwake = func(reason string) func() {
+	held, _ := fakeAwakeDisplay(l)
+	return held
+}
+
+// fakeAwakeDisplay counts held activities, and those of them that keep the
+// display on.
+func fakeAwakeDisplay(l *lim) (held, display *int) {
+	var h, d int
+	l.a.KeepAwake = func(reason string, on bool) func() {
 		if reason != "Keep Mac Awake is on in Claude Manager" {
 			panic(reason)
 		}
-		held++
-		return func() { held-- }
+		h++
+		if on {
+			d++
+		}
+		return func() {
+			h--
+			if on {
+				d--
+			}
+		}
 	}
-	return &held
+	return &h, &d
+}
+
+func TestKeepDisplayOn(t *testing.T) {
+	l := limitsApp(t)
+	held, display := fakeAwakeDisplay(l)
+	it := trayItem(t, l, "Keep Display On")
+	if !it.Toggle || it.Checked || it.Disabled {
+		t.Fatalf("starts off and enabled: %+v", it)
+	}
+	l.tt.Update(it.Do) // a preference: nothing held while Keep Mac Awake is off
+	if *held != 0 || !trayItem(t, l, "Keep Display On").Checked {
+		t.Fatalf("display on while off: held %d", *held)
+	}
+	waitFor(t, l.tt, func() bool { p, _ := l.book.Prefs(); return p.KeepDisplay })
+	l.tt.Update(trayItem(t, l, "Keep Mac Awake").Do)
+	l.tt.Frame() // Update runs on the next frame
+	if *held != 1 || *display != 1 {
+		t.Fatalf("on with the display: held %d display %d", *held, *display)
+	}
+	must(t, l.tt.Click("Keep display on")) // swapped at once, in the window
+	l.tt.Frame()
+	if *held != 1 || *display != 0 || trayItem(t, l, "Keep Display On").Checked {
+		t.Fatalf("display off while on: held %d display %d", *held, *display)
+	}
+	waitFor(t, l.tt, func() bool { p, _ := l.book.Prefs(); return !p.KeepDisplay })
+	l.tt.Update(trayItem(t, l, "Keep Mac Awake").Do)
+	l.tt.Frame()
+	if *held != 0 {
+		t.Fatalf("off: held %d", *held)
+	}
+}
+
+func TestKeepDisplayRemembered(t *testing.T) {
+	l := limitsApp(t)
+	must(t, l.book.Set("ui.keepDisplay", "true"))
+	_, display := fakeAwakeDisplay(l)
+	l.a.AutoTick() // loads the prefs
+	waitFor(t, l.tt, func() bool { return trayItem(t, l, "Keep Display On").Checked })
+	if trayItem(t, l, "Keep Mac Awake").Checked {
+		t.Fatal("Keep Mac Awake must still start off")
+	}
+	l.tt.Update(trayItem(t, l, "Keep Mac Awake").Do)
+	l.tt.Frame()
+	if *display != 1 {
+		t.Fatalf("remembered display not used: display %d", *display)
+	}
 }
 
 func TestTrayKeepAwake(t *testing.T) {

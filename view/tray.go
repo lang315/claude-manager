@@ -34,7 +34,7 @@ func (a *App) Tray() (title string, items []TrayItem) {
 	if a.Accounts == nil {
 		items = []TrayItem{{Label: "Limits are unavailable.", Disabled: true}}
 		if a.KeepAwake != nil {
-			items = append(items, TrayItem{}, a.awakeItem())
+			items = append(append(items, TrayItem{}), a.awakeItems()...)
 		}
 		return title, items
 	}
@@ -126,7 +126,7 @@ func (a *App) Tray() (title string, items []TrayItem) {
 		}}, TrayItem{})
 	}
 	if a.KeepAwake != nil {
-		items = append(items, a.awakeItem(), TrayItem{})
+		items = append(append(items, a.awakeItems()...), TrayItem{})
 	}
 	for _, t := range []struct{ label, theme string }{{"Appearance: As macOS", ""}, {"Appearance: Light", "light"}, {"Appearance: Dark", "dark"}} {
 		on := a.prefs.Theme == t.theme || t.theme == "" && a.prefs.Theme == "auto"
@@ -276,9 +276,12 @@ func (a *App) TrayTick() {
 	a.Update(func() { a.limits.load(a, false) })
 }
 
-// awakeItem is the menu bar's Keep Mac Awake row.
-func (a *App) awakeItem() TrayItem {
-	return TrayItem{Label: "Keep Mac Awake", Toggle: true, Checked: a.awake != nil, Do: func() { a.setAwake(a.awake == nil) }}
+// awakeItems are the menu bar's Keep Mac Awake and Keep Display On rows.
+func (a *App) awakeItems() []TrayItem {
+	return []TrayItem{
+		{Label: "Keep Mac Awake", Toggle: true, Checked: a.awake != nil, Do: func() { a.setAwake(a.awake == nil) }},
+		{Label: "Keep Display On", Toggle: true, Checked: a.prefs.KeepDisplay, Do: func() { a.setKeepDisplay(!a.prefs.KeepDisplay) }},
+	}
 }
 
 // setAwake turns Keep Mac Awake on or off. It is not saved: every launch
@@ -288,11 +291,30 @@ func (a *App) setAwake(on bool) {
 		return
 	}
 	if on {
-		a.awake = a.KeepAwake("Keep Mac Awake is on in Claude Manager")
+		a.awake = a.KeepAwake("Keep Mac Awake is on in Claude Manager", a.prefs.KeepDisplay)
 		return
 	}
 	a.awake()
 	a.awake = nil
+}
+
+// setKeepDisplay saves ui.keepDisplay and, while Keep Mac Awake is on,
+// swaps its activity for one that does as the setting now says: the new one
+// begins first, so the Mac is never left free to sleep in between.
+func (a *App) setKeepDisplay(on bool) {
+	a.prefs.KeepDisplay = on
+	if a.awake != nil {
+		old := a.awake
+		a.awake = a.KeepAwake("Keep Mac Awake is on in Claude Manager", on)
+		old()
+	}
+	if a.Accounts == nil {
+		return
+	}
+	a.Go(func() {
+		err := a.Accounts.Set("ui.keepDisplay", fmt.Sprint(on))
+		a.Update(func() { a.limits.toast(a, err) })
+	})
 }
 
 // setTheme saves ui.theme and redraws in it. Only the theme is saved:
