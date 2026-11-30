@@ -14,7 +14,7 @@ permissions:
 
 env:
   # go.mod replaces mygo with ../mygo; pinned so a mygo push can't change a run. Bump with mygo.
-  MYGO_REF: 7f1b8b05eff315c6a1b2d2b358598468bee98f7f
+  MYGO_REF: 03bd04d8554938e7f1ba33cc07aef1b0685aed71
 
 jobs:
   lint-build: # cheap runner: format, vet and every OS's build
