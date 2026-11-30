@@ -61,3 +61,25 @@ child process.
 - Exact sidebar layout around the checkbox.
 - Test: the fake is called once on, release once off; the tray row and the
   window checkbox show the same state.
+
+## Keep Display On (2026-11-30)
+
+Why: with the display allowed to sleep, it turned off after 90 minutes and the
+screen locked at once (`screenLock delay is immediate`), so the user came back to
+a locked Mac. The user wants a choice, like `caffeinate -i` against `-d`.
+
+Approaches: two rows, "Keep Mac Awake" and "Keep Display On" (picked: one click
+still turns it on and off), or one submenu choosing Off / Mac only / Mac and
+display (two clicks every time).
+
+- A second switch, "Keep Display On" in the menu bar (right below Keep Mac
+  Awake) and "Keep display on" in the window (indented below the first
+  checkbox). Always enabled: it is a preference.
+- On while Keep Mac Awake is on: the activity is swapped at once (the new one
+  begins before the old one ends, so there is no gap).
+- Saved as `ui.keepDisplay` (default false), so it is remembered across
+  launches. Keep Mac Awake itself still starts off every launch.
+- `App.KeepAwake` becomes `func(reason string, display bool) (release func())`,
+  with `display` passed to `mygo.Power.KeepAwake`.
+- Tooltips: Keep Mac awake: "Closing the lid still sleeps the Mac."; Keep
+  display on: "The display stays on, so the screen does not lock."
