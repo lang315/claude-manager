@@ -94,6 +94,9 @@ func main() {
 		}
 		return mygo.Shell.OpenPath(path)
 	}
+	if runtime.GOOS == "darwin" { // a Mac feature: its labels say Mac
+		a.KeepAwake = mygo.Power.KeepAwake
+	}
 	a.LogPath = filepath.Join(appDir(home), "claude-manager.log")
 	jsonFiles := []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}}
 	a.SaveFile = func(name, message string) (string, error) {
