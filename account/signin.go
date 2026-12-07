@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -210,7 +211,32 @@ func (b *Book) adopt(dir string) (Account, error) {
 	if keyOf(acct) != p.Key() {
 		acct = nil
 	}
-	return b.keep(blob, p, acct)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.load(); err != nil {
+		return Account{}, err
+	}
+	// Asked of the login in use before the new one is saved: a lapsed or
+	// refused login is the usual reason to sign in again, and once the saved
+	// copy is the newer one, asking Anthropic or matching tokens finds nothing.
+	inUse := b.Home != nil && b.loginKey() == p.Key()
+	a, err := b.keepLocked(blob, p, acct)
+	if err != nil {
+		return Account{}, err
+	}
+	// The account in use: Claude Code's login is rewritten with the new one,
+	// under the locks a switch takes, else the next switch away would save the
+	// older login over it (claude-swap's a0bc8b8). Not a switch: the cooldown
+	// and count stay.
+	if inUse {
+		last, n := b.lastSwitch, b.switched
+		err = b.switchLocked(context.Background(), p.Key(), true)
+		b.lastSwitch, b.switched = last, n
+		if err != nil {
+			err = fmt.Errorf("The sign-in was kept, but the login Claude Code uses was not rewritten: %w", err)
+		}
+	}
+	return a, errors.Join(err, b.save())
 }
 
 // services are the names claude may give dir's keychain item: from the

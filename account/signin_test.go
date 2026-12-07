@@ -253,3 +253,57 @@ func TestSignInEnv(t *testing.T) {
 		t.Fatalf("env:\n%s", env)
 	}
 }
+
+// A sign-in as the account in use renews its saved login, and Claude Code's
+// login is rewritten with it: a later switch away would save the older one
+// over it (claude-swap a0bc8b8). That holds when the login in use has lapsed
+// or been refused, which is why one signs in again. One as another account
+// leaves it alone.
+func TestSignInRewritesTheLoginInUse(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		inUse, lapsed  bool
+		refused        bool // Anthropic no longer knows the login in use
+		wantLoginInUse string
+	}{
+		{"healthy", true, false, false, "bob-1"},
+		{"lapsed", true, true, false, "bob-1"},
+		{"refused", true, false, true, "bob-1"},
+		{"another account", false, false, false, "alice-at"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, v, _, f := switchBook(t)
+			f.who["bob-1"] = bob
+			// A new grant: its refresh token is not the saved one, as a real sign-in's.
+			file := filepath.Join(t.TempDir(), "login.json")
+			must(t, os.WriteFile(file, login("bob-1", "bob-rt-new", t0.Add(9*time.Hour)).Marshal(), 0o600))
+			b.Claude = func() (string, error) { return fakeClaude(t, file), nil }
+			if c.inUse {
+				must(t, b.Switch(ctx, bob.Key()))
+			}
+			if c.lapsed {
+				b.Now = func() time.Time { return t0.Add(2 * time.Hour) }
+			}
+			if c.refused {
+				delete(f.who, "bob-at")
+			}
+			s, next := start(t, b)
+			next() // link
+			next() // asks for the code
+			must(t, s.Code("good"))
+			if e := next(); !e.Done || e.Err != nil {
+				t.Fatalf("%+v", e)
+			}
+			l, _ := parseLogin(get(t, v, liveDefault, "me"))
+			if l.AccessToken != c.wantLoginInUse {
+				t.Errorf("login in use %q, want %q", l.AccessToken, c.wantLoginInUse)
+			}
+			if c.inUse && !strings.Contains(string(get(t, v, liveDefault, "me")), "mcpOAuth") {
+				t.Error("the MCP sign-ins were lost")
+			}
+			if saved, _ := parseLogin(get(t, v, ParkService, bob.Key())); saved.RefreshToken != "bob-rt-new" {
+				t.Errorf("saved login %q", saved.RefreshToken)
+			}
+		})
+	}
+}
