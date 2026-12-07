@@ -711,3 +711,201 @@ func TestFreshenNeverRenewsTheLiveGrant(t *testing.T) {
 		t.Error("the live login's grant was posted")
 	}
 }
+
+// claude-swap 71fb686, ba9387d, 447e759 (#208): the account in use whose
+// reads a 429 refuses is not stayed on by its frozen reading. At or over a
+// line it is acted on at once; below them it counts toward failover, which
+// then moves only to an account read lately with room to spare.
+func TestDecideBlindActive(t *testing.T) {
+	def := DefaultAuto()
+	with := func(f func(*Auto)) Auto { s := def; f(&s); return s }
+	throttled := func(a Account, age time.Duration) Account {
+		a.Err, a.WaitUntil, a.ReadAt = (&RateLimited{}).Error(), t0.Add(time.Minute), t0.Add(-age)
+		return a
+	}
+	blind := inUse(throttled(acct("a", 70, 10, day), 20*time.Minute))
+	read := func(a Account, age time.Duration, err string) Account { a.ReadAt, a.Err = t0.Add(-age), err; return a }
+	tier := func(a Account, p int) Account { a.Priority = p; return a }
+	key := Account{AccountUUID: "k", Email: "k", Added: true, APIKey: true}
+	stale := memo{stale: true}
+	for _, c := range []struct {
+		name  string
+		s     Auto
+		accts []Account
+		m     memo
+		want  string
+	}{
+		{"a frozen reading over its line acts at once", def, []Account{inUse(throttled(acct("a", 96, 10, day), 20*time.Minute)), acct("b", 10, 10, day)}, memo{}, "b"},
+		{"a peer read just now with room is the landing", def, []Account{blind, acct("b", 10, 10, day)}, stale, "b"},
+		{"room of exactly the margin lands", def, []Account{blind, acct("b", 80, 10, day)}, stale, "b"},
+		{"less room than the margin stays", def, []Account{blind, acct("b", 81, 10, day)}, stale, ""},
+		{"room under its weekly line counts too", def, []Account{blind, acct("b", 10, 85, day)}, stale, ""},
+		{"a peer read 6 minutes ago stays", def, []Account{blind, read(acct("b", 10, 10, day), 6*time.Minute, "")}, stale, ""},
+		{"a peer whose last read failed stays, trusted or not", def, []Account{blind, read(acct("b", 10, 10, day), time.Minute, "Anthropic answered 503.")}, stale, ""},
+		{"a throttled peer stays", def, []Account{blind, throttled(acct("b", 10, 10, day), time.Minute)}, stale, ""},
+		{"a peer with a failed read is skipped for one measured", def, []Account{blind, read(acct("b", 0, 0, day), time.Minute, "Anthropic answered 503."), acct("c", 40, 10, day)}, stale, "c"},
+		{"best takes the most room", def, []Account{blind, acct("b", 50, 10, day), acct("c", 20, 10, day)}, stale, "c"},
+		{"weekly-first takes the sooner weekly reset", with(func(s *Auto) { s.Strategy = WeeklyFirst }), []Account{blind, acct("b", 0, 0, 5*day), acct("c", 40, 40, 2*day)}, stale, "c"},
+		{"consume-first takes the sooner weekly reset", with(func(s *Auto) { s.Strategy = ConsumeFirst }), []Account{blind, acct("b", 0, 0, 5*day), acct("c", 40, 40, 2*day)}, stale, "c"},
+		{"priority takes the higher tier", with(func(s *Auto) { s.Strategy = ByPriority }), []Account{blind, acct("b", 0, 0, day), tier(acct("c", 40, 40, 5*day), 2)}, stale, "c"},
+		{"an API key is no landing", with(func(s *Auto) { s.Keys = true }), []Account{blind, key}, stale, ""},
+		{"the cooldown holds it", def, []Account{blind, acct("b", 10, 10, day)}, memo{stale: true, last: t0.Add(-time.Minute)}, ""},
+		{"no bar on the account left before", def, []Account{blind, acct("b", 10, 10, day)}, memo{stale: true, barTo: "x", barFrom: acct("b", 0, 0, day).Key()}, "b"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := decide(t0, c.s, c.accts, c.m)
+			if d.Email != c.want || (d.To == "") != (c.want == "") || d.Why == "" || d.Blocked {
+				t.Errorf("decide = %+v, want %q", d, c.want)
+			}
+			if c.m.stale && d.To != "" && d.Trigger() != "active-stale" {
+				t.Errorf("trigger %q", d.Trigger())
+			}
+		})
+	}
+}
+
+// 447e759: a blind account in use with no peer to measure stays as "nothing
+// to do", not blocked, also once its window has reset and its reading with it.
+func TestDecideBlindWithoutPeer(t *testing.T) {
+	reset := inUse(acct("a", 70, 10, day))
+	reset.Err, reset.WaitUntil, reset.ReadAt = (&RateLimited{}).Error(), t0.Add(time.Minute), t0.Add(-3*time.Hour)
+	held := acct("h", 0, 0, day)
+	held.AutoOff = true
+	for name, accts := range map[string][]Account{
+		"alone":               {inUse(acct("a", 70, 10, day))},
+		"alone, window reset": {reset},
+		"peers held or spent": {reset, held, acct("s", 100, 10, day)},
+	} {
+		d := decide(t0, DefaultAuto(), accts, memo{stale: true})
+		if d.To != "" || d.Blocked || !strings.Contains(d.Why, "staying") {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+}
+
+// ba9387d: the account left because its reads were refused is not returned
+// to by an ordinary move until a read of it succeeds.
+func TestDecideLeftBlindUntilRead(t *testing.T) {
+	a := acct("a", 92, 10, day)
+	throttled := func(x Account) Account { x.Err, x.WaitUntil = (&RateLimited{}).Error(), t0.Add(time.Minute); return x }
+	m := memo{barTo: inUse(a).Key(), barFrom: acct("b", 0, 0, day).Key(), leftWhy: "active-stale"}
+	for _, c := range []struct {
+		name string
+		b    Account
+		want string
+	}{
+		{"still refused: barred however good it looks", throttled(acct("b", 30, 10, day)), "c"},
+		{"read again: it is a landing", acct("b", 30, 10, day), "b"},
+	} {
+		d := decide(t0, DefaultAuto(), []Account{inUse(a), c.b, acct("c", 82, 10, day)}, m)
+		if d.Email != c.want {
+			t.Errorf("%s: %+v, want %q", c.name, d, c.want)
+		}
+	}
+}
+
+// ba9387d: while the count runs the others keep their poll plan; it asks
+// for them to be read once it has run out.
+func TestNearLineWhileBlind(t *testing.T) {
+	now := t0
+	a := inUse(acct("a", 80, 10, day)) // room 10: near a line when readable
+	a.Err, a.WaitUntil, a.ReadAt = (&RateLimited{}).Error(), now.Add(time.Minute), now.Add(-20*time.Minute)
+	s := DefaultAuto()
+	s.On = true
+	for _, c := range []struct {
+		name  string
+		a     Account
+		since time.Duration // the count's age; 0 for none
+		want  bool
+	}{
+		{"count not started", a, 0, false},
+		{"count running", a, 2 * time.Minute, false},
+		{"count run out", a, 3 * time.Minute, true},
+		{"read lately, near its line", inUse(acct("a", 80, 10, day)), 0, true},
+	} {
+		b := &Book{auto: s, added: []Account{c.a}}
+		if c.since > 0 {
+			b.unreadable, b.unreadableKey = now.Add(-c.since), c.a.Key()
+		}
+		if got := b.nearLine(now); got != c.want {
+			t.Errorf("%s: nearLine = %v", c.name, got)
+		}
+	}
+}
+
+// blindBook is alice in use and read at t0 at alice percent, bob at bob;
+// tick(m) is minute m after t0, with Anthropic refusing alice's reads from
+// then on.
+func blindBook(t *testing.T, alice, bob int) (*Book, *anthropic, func(m int) Decision) {
+	t.Helper()
+	b, v, _, f := switchBook(t)
+	f.usage["alice-at"], f.usage["bob-at"] = alice, bob
+	b.Refresh(ctx, true)
+	s := DefaultAuto()
+	s.On = true
+	must(t, b.SetAuto(s))
+	must(t, v.Put(liveDefault, "me", stored(t, login("alice-at", "alice-rt", t0.Add(5*time.Hour)))))
+	f.status["alice-at"] = 429
+	f.renewed["bob-rt"] = "bob-at"
+	return b, f, func(m int) Decision {
+		b.Now = func() time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+		b.Refresh(ctx, true)
+		d, err := b.AutoSwitch(ctx)
+		must(t, err)
+		return d
+	}
+}
+
+func TestAutoSwitchBlindActive(t *testing.T) {
+	t.Run("a frozen reading over the line moves at once", func(t *testing.T) {
+		_, _, tick := blindBook(t, 96, 10)
+		if d := tick(20); d.Email != "bob@example.com" {
+			t.Errorf("%+v", d)
+		}
+	})
+	t.Run("below the lines it waits for the count, then moves to a measured peer", func(t *testing.T) {
+		b, _, tick := blindBook(t, 70, 10)
+		for m := 20; m < 23; m++ {
+			if d := tick(m); d.To != "" || !strings.Contains(d.Why, "moving on") {
+				t.Fatalf("minute %d: %+v", m, d)
+			}
+		}
+		if d := tick(23); d.Email != "bob@example.com" || d.Trigger() != "active-stale" {
+			t.Fatalf("no move: %+v", d)
+		}
+		if b.bar.leftWhy != "active-stale" {
+			t.Errorf("left on %q", b.bar.leftWhy)
+		}
+	})
+	for name, prep := range map[string]func(f *anthropic){
+		"a peer without room stays": func(f *anthropic) { f.usage["bob-at"] = 85 },
+		"an unreadable peer stays":  func(f *anthropic) { f.status["bob-at"] = 500 },
+		"a peer refused too stays":  func(f *anthropic) { f.status["bob-at"] = 429 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, f, tick := blindBook(t, 70, 10)
+			prep(f)
+			for m := 20; m <= 40; m++ {
+				if d := tick(m); d.To != "" || d.Blocked {
+					t.Fatalf("minute %d: %+v", m, d)
+				}
+			}
+			if b.bar.leftWhy != "" {
+				t.Errorf("left on %q", b.bar.leftWhy)
+			}
+		})
+	}
+	t.Run("a read of the account in use meanwhile cancels the move", func(t *testing.T) {
+		b, f, tick := blindBook(t, 70, 10)
+		for m := 20; m < 23; m++ {
+			tick(m)
+		}
+		delete(f.status, "alice-at")
+		if d := tick(30); d.To != "" {
+			t.Fatalf("moved: %+v", d)
+		}
+		if !b.unreadable.IsZero() {
+			t.Error("the count goes on")
+		}
+	})
+}

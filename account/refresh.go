@@ -296,7 +296,8 @@ func rateLimitWait(asked time.Duration, n int) time.Duration {
 
 // nearLine reports whether auto-switch is on and the account in use, as
 // last read, is within 15 points of a line or can't be read: then every
-// account is watched closely (claude-swap's ESCALATION_MARGIN_PCT).
+// account is watched closely (claude-swap's ESCALATION_MARGIN_PCT). Not
+// while it is blind and its count is running (claude-swap ba9387d).
 func (b *Book) nearLine(now time.Time) bool {
 	if !b.settings().On {
 		return false
@@ -307,6 +308,12 @@ func (b *Book) nearLine(now time.Time) bool {
 	}
 	if a == nil {
 		return false
+	}
+	if blind(*a, b.settings(), now) {
+		// Waiting out the count on a reading that can't move: the others keep
+		// their plan, and are read once it has run out, for a landing to be
+		// measured in this pass.
+		return b.unreadableKey == a.Key() && !b.unreadable.IsZero() && now.Sub(b.unreadable) >= b.settings().failoverAfter()
 	}
 	st, ok := stand(*a, b.settings())
 	return !ok || !usable(*a, now) || st.room <= 15
