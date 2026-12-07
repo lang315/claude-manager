@@ -22,6 +22,7 @@ Each item gets its own design before it is built.
 
 Claude-swap's macOS features (github.com/realiti4/claude-swap, MIT), rewritten
 in Go, one PR each. Design: `superpowers/specs/2026-11-21-claude-swap-port-design.md`.
+The upstream commit followed so far, and how to sync: [upstream.md](upstream.md).
 
 - [x] **1. Native switch.** (#12, draft) Switch to an added account from the Limits page;
   the login in use is saved first, under Claude Code's own locks. Replaces the

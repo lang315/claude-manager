@@ -4,7 +4,8 @@ Claude Manager's Limits page, menu bar item and `claude-manager <command>`
 manage several Claude Code accounts on one Mac: their limits, switching,
 auto-switch, Open in Terminal, export and import. They port
 [claude-swap](https://github.com/realiti4/claude-swap) (MIT); `docs/roadmap.md`
-lists every claude-swap feature and where it went.
+lists every claude-swap feature and where it went, and `docs/upstream.md`
+the upstream commit followed so far and how to sync.
 
 ## Tips
 
