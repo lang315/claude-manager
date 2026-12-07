@@ -392,7 +392,12 @@ func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held
 	if held != "" && l.RefreshToken == held { // Claude Code's to renew: two renewers break the chain
 		return l, errLiveExpired
 	}
+	b.logf("Refreshing %s's sign-in.", a.Email)
 	fresh, err := b.API.Renew(ctx, l, now)
+	var lost *noVerdict
+	if errors.As(err, &lost) {
+		b.logf("%s's refresh got no usable reply: its refresh token on disk may be spent. Sign in again if the next refresh is refused.", a.Email)
+	}
 	if errors.Is(err, ErrInvalidGrant) {
 		b.side.Lock()
 		if b.dead == nil {
@@ -404,6 +409,7 @@ func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held
 		b.event("quarantined:"+a.Key(), "Account quarantined", a.Email+"'s sign-in was refused: sign in again to it.")
 	}
 	if err != nil {
+		b.logf("%s's refresh ended without a successor: %v", a.Email, err)
 		return l, err
 	}
 	saved := withTokens(blob, fresh)
@@ -421,6 +427,8 @@ func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held
 			b.logf("%s's renewed sign-in couldn't be kept on disk either: %v", a.Email, werr)
 		}
 		b.logf("%s's renewed sign-in couldn't be saved to the keychain yet: %v", a.Email, err)
+	} else {
+		b.logf("%s's refresh saved its successor.", a.Email)
 	}
 	if fresh.RefreshTokenExpiresAt > 0 {
 		a.GoodUntil = time.UnixMilli(fresh.RefreshTokenExpiresAt)
