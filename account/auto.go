@@ -534,7 +534,13 @@ func (b *Book) freshen(ctx context.Context, key string, now time.Time) error {
 	if err != nil || !l.expiresBy(now.Add(freshenAhead)) {
 		return err
 	}
-	fresh, err := b.renew(ctx, &b.added[i], blob, l, "", now)
+	// What Refresh passes read: a grant the login in use holds is Claude Code's.
+	// A login that can't be read may hold it, so nothing is posted then.
+	live, err := b.Live()
+	if err != nil && !errors.Is(err, ErrNotSignedIn) {
+		return err
+	}
+	fresh, err := b.renew(ctx, &b.added[i], blob, l, live.RefreshToken, now)
 	if err != nil {
 		return err
 	}

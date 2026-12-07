@@ -734,3 +734,22 @@ func TestRenewLogsEachPost(t *testing.T) {
 		})
 	}
 }
+
+// In a shell with CLAUDE_CONFIG_DIR set the login in use is the profile's,
+// and the default login's saved copy shares the grant the default Claude
+// Code renews: it is read, never renewed (claude-swap f199bb3).
+func TestRefreshNeverRenewsTheDefaultLoginFromAProfile(t *testing.T) {
+	b, _, h, f := switchBook(t)
+	b.Home, b.DefaultConfig = nil, h.ClaudeJSON
+	must(t, os.WriteFile(h.ClaudeJSON, []byte(`{"oauthAccount":{"accountUuid":"bob","organizationUuid":"org-b","emailAddress":"bob@example.com"}}`), 0o600))
+	b.Live = func() (Login, error) { return login("alice-at", "alice-rt", t0.Add(time.Hour)), nil }
+	f.usage["alice-at"] = 10
+	f.renewed["bob-rt"] = "bob-at2" // bob-at is refused: the saved copy is stale
+	got, _ := b.Refresh(ctx, true)
+	if slices.Contains(f.took(), "renew bob-rt") {
+		t.Error("the default login's grant was posted from a profile")
+	}
+	if a := blockOf(t, got, "bob@example.com"); a.Err != LiveExpired {
+		t.Errorf("bob = %+v", a)
+	}
+}

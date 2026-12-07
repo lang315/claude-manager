@@ -695,3 +695,19 @@ func TestUnreadableSinceIsOfTheAccountAndRecent(t *testing.T) {
 		}
 	}
 }
+
+// A target whose saved login holds the refresh token the live login holds is
+// Claude Code's to renew: freshen never posts it (claude-swap 9b25632).
+func TestFreshenNeverRenewsTheLiveGrant(t *testing.T) {
+	b, _, _, f := switchBook(t)
+	_, err := b.keep(login("bob-at", "alice-rt", t0.Add(8*time.Minute)).Marshal(), bob, json.RawMessage(bobAccount))
+	must(t, err)
+	f.renewed["alice-rt"] = "stolen-at"
+	f.took()
+	if err := b.freshen(ctx, bob.Key(), t0); !errors.Is(err, errLiveExpired) {
+		t.Errorf("freshen = %v", err)
+	}
+	if slices.Contains(f.took(), "renew alice-rt") {
+		t.Error("the live login's grant was posted")
+	}
+}

@@ -318,6 +318,7 @@ func accounts(home, configDir, root string) *account.Book {
 		Claude:        account.FindClaude,
 		SignInTimeout: 10 * time.Minute,
 		Home:          h,
+		DefaultConfig: account.GlobalConfig(filepath.Join(home, ".claude"), filepath.Join(home, ".claude.json")),
 		Launch:        account.LaunchInTerminal,
 		Log:           &logfile.File{Path: filepath.Join(appDir(home), "claude-manager.log"), Max: 1 << 20, Keep: 3},
 		Running:       account.ClaudeRunning,

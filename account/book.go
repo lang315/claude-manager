@@ -81,6 +81,10 @@ type Book struct {
 	Claude        func() (string, error)
 	SignInTimeout time.Duration
 	Home          *Home
+	// DefaultConfig is the default login's ~/.claude.json, which names
+	// that login's account even where Home is nil (a shell with
+	// CLAUDE_CONFIG_DIR set).
+	DefaultConfig string
 	// Launch opens a terminal at folder running claude on configDir:
 	// LaunchInTerminal in the app. Running says whether a claude runs on a
 	// profile: ClaudeRunning in the app.

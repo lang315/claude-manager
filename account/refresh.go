@@ -389,7 +389,7 @@ func (b *Book) readOwn(ctx context.Context, a *Account, held string, now time.Ti
 }
 
 func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held string, now time.Time) (Login, error) {
-	if held != "" && l.RefreshToken == held { // Claude Code's to renew: two renewers break the chain
+	if held != "" && l.RefreshToken == held || b.defaultHolds(a.Key()) { // Claude Code's to renew: two renewers break the chain
 		return l, errLiveExpired
 	}
 	b.logf("Refreshing %s's sign-in.", a.Email)
@@ -434,6 +434,18 @@ func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held
 		a.GoodUntil = time.UnixMilli(fresh.RefreshTokenExpiresAt)
 	}
 	return fresh, nil
+}
+
+// defaultHolds reports whether key is the default login's account while this
+// process reads a profile's (no Home: CLAUDE_CONFIG_DIR is set). The default
+// Claude Code renews the grant its saved copy shares, whichever login is in
+// use here (claude-swap's _is_default_login_from_another_profile).
+func (b *Book) defaultHolds(key string) bool {
+	if b.Home != nil || b.DefaultConfig == "" {
+		return false
+	}
+	data, err := os.ReadFile(b.DefaultConfig)
+	return err == nil && keyOf(oauthAccountOf(data)) == key
 }
 
 // RetryAt is when a failed read is tried again; zero when none failed.
