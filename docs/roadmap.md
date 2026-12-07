@@ -100,7 +100,7 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 `import`, `import-usage`, `list`, `menubar`, `purge`, `remove`, `status`,
 `tui`, `update`/`upgrade`, `watch`, and the verbs `switch`, `auto`, `run`,
 `map`, `alias`, `move`, `swap`, `threshold`, `priority`, `config`,
-`unclaimed`), its flags, and the settings of `settings.py`.
+`unclaimed`, `login`, `rc`/`remote-control`), its flags, and the settings of `settings.py`.
 
 | Feature | Here |
 |---|---|
@@ -166,6 +166,7 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 | `rc` / `remote-control [NUM|EMAIL] [NAME]` | `claude-manager rc`: `run` with `remote-control` before the arguments for claude; NAME or `-n`, `-c` (`--continue`), `-w` (`--spawn worktree`), other options forwarded as typed |
 | `ui.orgTag` (auto/on/off) | `claude-manager config set ui.orgTag`: the `[org]` tag in `list` and `status` shows only where another account shares the email (auto, the default), always (on) or never (off); `--json`, the ambiguity chooser and the Limits page are unchanged (`map` and the app print no tag) |
 | `usage.requestLog` (opt-in) | `claude-manager config set usage.requestLog true`: one line in `claude-manager.log` per usage request: outcome, a 12-hex hash of the token, the slot, `request-id` and `cf-ray`, and `retry-after` on a 429; no email, never the token |
+| `login [NUM|EMAIL] [--email --sso --browser --alias]` | `claude-manager login`: the Add Account sign-in from the command line (`account.Book.SignInWith`): a healthy stored login is kept unless the account was named or it is dead; a named account is checked against the one it held when the command started; the account that comes back must match the named one and `--email`; the account in use that is not added is left to `add`; a signed-in account in use has its live login rewritten. Each sign-in has its own folder, so claude-swap's "leftover that can't be cleared" check (54c19ef) and its account-id check (a0bc8b8; accounts here are keyed by id and organization) don't arise. The app's Add Account is unchanged: it replaces |
 | README "Tips", "Data locations", "Uninstall" | 10: `docs/accounts.md`, for this app |
 
 ## v3 — editing configuration

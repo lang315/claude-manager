@@ -37,7 +37,7 @@ const (
 
 // Commands are the commands Run knows; main opens the app for anything
 // else.
-var Commands = []string{"list", "status", "switch", "auto", "add-token", "remove", "purge", "export", "import", "import-usage", "run", "rc", "remote-control", "alias", "map", "unmap", "move", "swap", "unclaimed", "add", "disable", "enable", "threshold", "priority", "menubar", "history", "config", "upgrade", "version", "--version", "help", "-h", "--help"}
+var Commands = []string{"list", "status", "switch", "auto", "add-token", "remove", "purge", "export", "import", "import-usage", "run", "login", "rc", "remote-control", "alias", "map", "unmap", "move", "swap", "unclaimed", "add", "disable", "enable", "threshold", "priority", "menubar", "history", "config", "upgrade", "version", "--version", "help", "-h", "--help"}
 
 // verbAliases are cswap's other names for commands.
 var verbAliases = map[string]string{"ls": "list", "rm": "remove", "update": "upgrade"}
@@ -75,7 +75,7 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 	jsonOut := fs.Bool("json", false, "print JSON")
 	dry := fs.Bool("dry-run", false, "auto: say what it would do, switch nothing")
 	once := fs.Bool("once", false, "auto: one check")
-	email := fs.String("email", "", "add-token: the account's label")
+	email := fs.String("email", "", "add-token: the account's label; login: the address to sign in as")
 	full := fs.Bool("full", false, "export: a full backup for this Mac")
 	hold := fs.Int("hold", -1, "import: don't read the accounts read on the other Mac for this many seconds (0 lifts a hold)")
 	yes := fs.Bool("yes", false, "purge: really remove every account")
@@ -85,7 +85,9 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 	debug := fs.Bool("debug", false, "print each request made to Anthropic (never a token)")
 	purgeID := fs.String("purge", "", "unclaimed: delete the kept login with this id")
 	slot := fs.Int("slot", 0, "add: the slot to put the account in")
-	aliasFlag := fs.String("alias", "", "add: an alias for the account")
+	aliasFlag := fs.String("alias", "", "add, login: an alias for the account")
+	sso := fs.Bool("sso", false, "login: ask Claude Code for an SSO sign-in")
+	browser := fs.Bool("browser", false, "login: let Claude Code open the link in the default browser, which signs in the account it already holds")
 	strategy := fs.String("strategy", "", "switch: rotate, best or next-available; auto: a strategy for this run")
 	threshold := fs.Float64("threshold", 0, "auto: the five-hour line for this run")
 	weeklyThreshold := fs.Float64("weekly-threshold", 0, "auto: the weekly line for this run")
@@ -112,6 +114,12 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 	if holdSet && *hold < 0 { // -1 is "not given": cswap refuses any negative
 		fmt.Fprintln(errs, "--hold must be a non-negative number of seconds")
 		return failed
+	}
+	for flag, set := range map[string]bool{"sso": *sso, "browser": *browser} {
+		if set && args[0] != "login" {
+			fmt.Fprintf(errs, "--%s can only be used with login\n", flag)
+			return failed
+		}
 	}
 	if *usableFirst && args[0] != "list" {
 		fmt.Fprintln(errs, "--usable-first can only be used with list")
@@ -178,6 +186,8 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 			break
 		}
 		err = c.list(ctx, *jsonOut, *usableFirst)
+	case "login":
+		err = c.login(ctx, rest, *email, *sso, *browser, *aliasFlag)
 	case "add":
 		err = c.add(ctx, *slot, *aliasFlag, *yes)
 	case "disable", "enable", "threshold", "priority":
@@ -328,6 +338,9 @@ const usage = `claude-manager <command> [flags]
   unclaimed [--purge ID]           logins in use kept as nobody's when switched off
   move <from> <to> | swap <a> <b>  renumber accounts (move swaps when <to> is taken)
   add [--slot N] [--alias A]       add the account Claude Code is signed in to
+  login [<account>] [--email E] [--sso] [--browser] [--alias A]
+                                   sign in to another account through Claude Code and add it,
+                                   or sign an added one in again; Claude Code's own login stays
   disable | enable <account>       hold an account out of auto-switch, or put it back
   threshold [<account> <pct> | <account> --unset]   an account's own line, or list them
   priority [<account> <tier> | <account> --unset]   an account's tier, or list them

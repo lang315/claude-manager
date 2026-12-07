@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lang315/claude-manager/account"
+	"github.com/lang315/claude-manager/internal/fixture"
 	"github.com/lang315/claude-manager/store"
 )
 
@@ -507,5 +509,79 @@ func TestRemoteControlMapped(t *testing.T) {
 	a.b.Running = func(string) (bool, error) { return false, nil }
 	if code, out, errs := a.run(t, "", "rc", "-n", "laptop"); code != ok || !strings.Contains(out, "as bob@example.com") || !slices.Equal(got, []string{"remote-control", "--name", "laptop"}) {
 		t.Errorf("rc -n: %d %q %q %q", code, out, errs, got)
+	}
+}
+
+// loginApp is newApp with a claude that signs in as bob ("bob-new-rt"), the
+// account added already, and the code "good" to type.
+func loginApp(t *testing.T) *app {
+	t.Helper()
+	a := newApp(t)
+	file := filepath.Join(t.TempDir(), "login.json")
+	must(t, os.WriteFile(file, []byte(strings.Replace(string(login("bob")), "bob-rt", "bob-new-rt", 1)), 0o600))
+	bin := fixture.FakeClaude(t, fixture.Claude{Link: "https://claude.ai/oauth/x", Login: file,
+		OAuthAccount: `{"accountUuid":"bob","emailAddress":"bob@example.com","organizationUuid":"org"}`})
+	a.b.Claude = func() (string, error) { return bin, nil }
+	return a
+}
+
+func savedRefresh(t *testing.T, a *app) string {
+	t.Helper()
+	raw, err := a.v.Get(account.ParkService, "bob/org")
+	must(t, err)
+	var l struct {
+		O struct {
+			R string `json:"refreshToken"`
+		} `json:"claudeAiOauth"`
+	}
+	must(t, json.Unmarshal(raw, &l))
+	return l.O.R
+}
+
+// claude-swap 6d25026: login signs in through claude in a scratch profile and
+// asks for the code; a healthy stored login is kept unless the account was
+// named, in which case it is replaced.
+func TestLogin(t *testing.T) {
+	a := loginApp(t)
+	code, out, errs := a.run(t, "good\n", "login")
+	if code != ok || !strings.Contains(out, "https://claude.ai/oauth/x") || !strings.Contains(out, "Open the link") || !strings.Contains(out, "Already saved") ||
+		!strings.Contains(out, "bob@example.com") || savedRefresh(t, a) != "bob-rt" {
+		t.Fatalf("bare: %d %q %q saved %s", code, out, errs, savedRefresh(t, a))
+	}
+	code, out, errs = a.run(t, "good\n", "login", "bob@example.com", "--alias", "Home")
+	if code != ok || !strings.Contains(out, "Updated credentials") || savedRefresh(t, a) != "bob-new-rt" {
+		t.Fatalf("named: %d %q %q", code, out, errs)
+	}
+	if accts, _ := a.b.Blocks(); !slices.ContainsFunc(accts, func(x account.Account) bool { return x.Alias == "home" }) {
+		t.Error("no alias set")
+	}
+	// An account not added yet is added, in the next slot.
+	b := loginApp(t)
+	must(t, b.b.Remove("bob/org"))
+	if code, out, errs := b.run(t, "good\n", "login"); code != ok || !strings.Contains(out, "Added Account") || !strings.Contains(out, "claude-manager switch") || savedRefresh(t, b) != "bob-new-rt" {
+		t.Errorf("added: %d %q %q", code, out, errs)
+	}
+}
+
+func TestLoginRefusals(t *testing.T) {
+	a := loginApp(t)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"login", "--email", "carol@example.com"}, "not carol@example.com"},
+		{[]string{"login", "bob@example.com", "--email", "bob@example.com"}, "can't be given with an account"},
+		{[]string{"login", "nobody@example.com"}, "no account"},
+		{[]string{"list", "--sso"}, "--sso can only be used with login"},
+		{[]string{"status", "--browser"}, "--browser can only be used with login"},
+	} {
+		code, _, errs := a.run(t, "good\n", c.args...)
+		if code != failed || !strings.Contains(errs, c.want) || savedRefresh(t, a) != "bob-rt" {
+			t.Errorf("%v: %d %q", c.args, code, errs)
+		}
+	}
+	// No code typed: the sign-in is cancelled, nothing changes.
+	if code, out, _ := a.run(t, "", "login", "bob@example.com"); code != ok || !strings.Contains(out, "cancelled") || savedRefresh(t, a) != "bob-rt" {
+		t.Errorf("cancel: %d %q", code, out)
 	}
 }

@@ -48,6 +48,81 @@ func (c *cmd) add(ctx context.Context, slot int, alias string, yes bool) error {
 	return nil
 }
 
+// login is cswap login: a sign-in through Claude Code in a scratch profile,
+// stored without touching the login Claude Code uses. Where it belongs is
+// account.SignInOptions' Rules: a healthy stored login is kept unless the
+// account was named, the account that comes back must be the one named or
+// at --email, and what isn't stored says so.
+func (c *cmd) login(ctx context.Context, rest []string, email string, sso, browser bool, alias string) error {
+	o := account.SignInOptions{Rules: true, Email: email, SSO: sso, NoBrowser: !browser, Alias: alias}
+	wanted := "the account to add"
+	if len(rest) > 0 {
+		accts, _ := c.b.Blocks()
+		a, err := c.pickOne(slices.DeleteFunc(accts, func(a account.Account) bool { return !a.Added }), rest[0], "sign in")
+		if err != nil {
+			return err
+		}
+		o.Target, wanted = &a, a.Email
+	}
+	evs := make(chan account.Event, 8) // Link, AsksCode and Done: the handler never blocks
+	s, err := c.b.SignInWith(ctx, o, func(e account.Event) { evs <- e })
+	if err != nil {
+		return err
+	}
+	if !browser {
+		fmt.Fprintf(c.out, "Open the link below in a browser window where you can sign in as %s, then paste the code it shows here.\n", wanted)
+		fmt.Fprintln(c.out, "A window already signed in to claude.ai uses that account without asking. Use a private window for a different one.")
+	}
+	for e := range evs {
+		switch {
+		case e.Link != "":
+			fmt.Fprintln(c.out, e.Link)
+		case e.AsksCode: // never waited on: the end of the sign-in doesn't need a line typed
+			go func() {
+				line, err := c.reader().ReadString('\n')
+				if err != nil && strings.TrimSpace(line) == "" {
+					s.Cancel() // no code to give
+					return
+				}
+				_ = s.Code(line)
+			}()
+		case e.Done:
+			return c.loginDone(e)
+		}
+	}
+	return nil
+}
+
+func (c *cmd) loginDone(e account.Event) error {
+	if errors.Is(e.Err, account.ErrCanceled) {
+		fmt.Fprintln(c.out, "Sign-in cancelled. Nothing was changed.")
+		return nil
+	}
+	if e.Err != nil {
+		return e.Err
+	}
+	accts, _ := c.b.Blocks()
+	a := e.Account
+	if i := slices.IndexFunc(accts, func(x account.Account) bool { return x.Key() == a.Key() && x.Added }); i >= 0 {
+		a.Slot = accts[i].Slot
+	}
+	who := a.Email + " [" + tag(a) + "]"
+	switch e.Outcome {
+	case account.LoginUnmanaged:
+		fmt.Fprintf(c.out, "%s is the account Claude Code is signed in as now. Nothing was changed. Save it with: claude-manager add\n%s\n", who, account.OtherAccountHint)
+	case account.LoginKept:
+		fmt.Fprintf(c.out, "Already saved as Account %d (%s). Its stored login was left as it is.\n%s\nTo sign Account %d in again: claude-manager login %d\n", a.Slot, who, account.OtherAccountHint, a.Slot, a.Slot)
+	case account.LoginAdded:
+		fmt.Fprintf(c.out, "Added Account %d: %s\nTo use this account: claude-manager switch %d\n", a.Slot, who, a.Slot)
+	default:
+		fmt.Fprintf(c.out, "Updated credentials for Account %d (%s).\n", a.Slot, who)
+		if e.Live {
+			fmt.Fprintln(c.out, "Claude Code now uses the new login.")
+		}
+	}
+	return nil
+}
+
 // tune is cswap disable, enable, threshold and priority: one account's
 // part in auto-switch, or, with no account, every account's.
 func (c *cmd) tune(verb string, rest []string, unset bool) error {

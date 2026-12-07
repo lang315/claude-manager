@@ -22,6 +22,15 @@ type Claude struct {
 	OAuthAccount string // written to .claude.json on the code "good"
 	Sleep        bool   // prints the link, then waits to be killed
 	Record       string // any args: writes a Run of how it was started to this file, and exits
+	Seen         string // a sign-in: writes a Started to this file as it starts
+}
+
+// Started is how a sign-in's claude was started.
+type Started struct {
+	Args               []string
+	Browser            string // BROWSER
+	BrowserSet         bool
+	AnthropicConfigDir string // ANTHROPIC_CONFIG_DIR
 }
 
 // Run is what a Record claude saw.
@@ -84,9 +93,15 @@ func RunFakeClaude() {
 		os.WriteFile(c.Record, out, 0o600)
 		os.Exit(0)
 	}
-	if strings.Join(os.Args[1:], " ") != "auth login --claudeai" {
-		fmt.Fprintln(os.Stderr, "bad args:", strings.Join(os.Args[1:], " "))
+	if args := strings.Join(os.Args[1:], " "); args != "auth login --claudeai" && !strings.HasPrefix(args, "auth login --claudeai --") {
+		fmt.Fprintln(os.Stderr, "bad args:", args)
 		os.Exit(2)
+	}
+	if c.Seen != "" {
+		st := Started{Args: os.Args[1:], AnthropicConfigDir: os.Getenv("ANTHROPIC_CONFIG_DIR")}
+		st.Browser, st.BrowserSet = os.LookupEnv("BROWSER")
+		out, _ := json.Marshal(st)
+		os.WriteFile(c.Seen, out, 0o600)
 	}
 	if c.Escapes {
 		fmt.Println("Opening browser to sign in…")
