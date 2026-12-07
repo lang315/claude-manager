@@ -71,7 +71,7 @@ func (s Auto) failoverAfter() time.Duration {
 func DefaultAuto() Auto { return Auto{Line: 90, Cooldown: 300, Margin: 10, Strategy: Best} }
 
 func (s Auto) clamped() Auto {
-	s.Line = clamp(s.Line, 50, 99.9)
+	s.Line = clamp(s.Line, 40, 99.9)
 	if s.WeeklyLine != 0 {
 		s.WeeklyLine = clamp(s.WeeklyLine, 50, 99.9)
 	}
@@ -590,7 +590,7 @@ func (b *Book) SetAccountAuto(key string, off bool, line float64, priority int) 
 		return errNotAdded
 	}
 	if line != 0 {
-		line = clamp(line, 50, 99.9)
+		line = clamp(line, 40, 99.9)
 	}
 	a := &b.added[i]
 	a.AutoOff, a.Line, a.Priority = off, line, int(clamp(float64(priority), 0, 1000))

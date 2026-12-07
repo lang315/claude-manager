@@ -122,7 +122,7 @@ func TestSettingsRefuseNaN(t *testing.T) {
 	s := DefaultAuto()
 	s.Line = math.NaN()
 	must(t, b.Override(s))
-	if got := b.settings().Line; got != 50 {
+	if got := b.settings().Line; got != 40 {
 		t.Errorf("an override of NaN = %v", got)
 	}
 }

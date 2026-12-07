@@ -46,7 +46,10 @@ func TestAddAndTune(t *testing.T) {
 	if b := accts[i]; b.AutoOff || b.Line != 0 || b.Priority != 0 {
 		t.Errorf("bob after %+v", b)
 	}
-	for _, bad := range [][]string{{"threshold", "bob@example.com", "40"}, {"priority", "bob@example.com", "2000"}} {
+	if code, _, _ := a.run(t, "", "threshold", "bob@example.com", "40"); code == failed {
+		t.Error("threshold 40 refused")
+	}
+	for _, bad := range [][]string{{"threshold", "bob@example.com", "39.9"}, {"priority", "bob@example.com", "2000"}} {
 		if code, _, _ := a.run(t, "", bad...); code != failed {
 			t.Errorf("%v taken", bad)
 		}
