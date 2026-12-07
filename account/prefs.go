@@ -119,7 +119,7 @@ type Setting struct {
 var settingKeys = []string{
 	"autoswitch.threshold", "autoswitch.weeklyThreshold", "autoswitch.intervalSeconds", "autoswitch.cooldownSeconds",
 	"autoswitch.hysteresisPct", "autoswitch.strategy", "autoswitch.includeApiKeyAccounts", "autoswitch.unhealthyTicks",
-	"autoswitch.model", "autoswitch.enabled", "ui.theme", "run.shareHistory", "updates.check", "usage.headerProbe",
+	"autoswitch.model", "autoswitch.enabled", "ui.theme", "run.shareHistory", "updates.check", "usage.headerProbe", "usage.requestLog",
 	"menubar.title", "menubar.refreshSeconds", "menubar.showAccountName", "menubar.titleScoped",
 	"ui.keepDisplay", "ui.orgTag",
 }
@@ -206,6 +206,8 @@ func settingOf(key string, s Auto, p Prefs) Setting {
 		return Setting{key, bo(p.KeepDisplay), "false", "true, false", false}
 	case "usage.headerProbe":
 		return Setting{key, bo(s.Probe), "false", "true, false", false}
+	case "usage.requestLog":
+		return Setting{key, bo(s.RequestLog), "false", "true, false", false}
 	}
 	return Setting{}
 }
@@ -371,6 +373,11 @@ func (b *Book) Set(key, value string) error {
 		s.Probe = false
 		if !unset {
 			s.Probe, err = boolean()
+		}
+	case "usage.requestLog":
+		s.RequestLog = false
+		if !unset {
+			s.RequestLog, err = boolean()
 		}
 	}
 	if err != nil {

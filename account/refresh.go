@@ -236,7 +236,7 @@ func (b *Book) read(ctx context.Context, a *Account, token, held string, now tim
 	if a.Token {
 		limits, err = b.readToken(ctx, a, now)
 	} else if token != "" {
-		limits, err = b.API.Usage(ctx, token)
+		limits, err = b.usage(ctx, a, token)
 		switch {
 		case !errors.Is(err, ErrUnauthorized):
 		case a.Terminal.Dir != "":
@@ -385,12 +385,12 @@ func (b *Book) readOwn(ctx context.Context, a *Account, held string, now time.Ti
 	// The usage read goes first even past the expiry (claude-swap's 8042fe0): a
 	// refresh token is spent once sent, so it isn't sent on a connection that
 	// has failed nothing cheaper; Anthropic answers an expired token 401.
-	limits, err := b.API.Usage(ctx, l.AccessToken)
+	limits, err := b.usage(ctx, a, l.AccessToken)
 	if errors.Is(err, ErrUnauthorized) {
 		if l, err = b.renew(ctx, a, blob, l, held, now); err != nil {
 			return nil, "", err
 		}
-		limits, err = b.API.Usage(ctx, l.AccessToken)
+		limits, err = b.usage(ctx, a, l.AccessToken)
 	}
 	return limits, l.AccessToken, err
 }

@@ -92,7 +92,13 @@ func NewAPI(version string) *API {
 
 // Usage reads an account's limits.
 func (a *API) Usage(ctx context.Context, token string) ([]Limit, error) {
-	body, err := a.get(ctx, "/api/oauth/usage", token)
+	return a.UsageSeen(ctx, token, nil)
+}
+
+// UsageSeen is Usage that tells seen how the request came out: "http-200",
+// "http-429", or "no-answer", and the answer's headers (nil with none).
+func (a *API) UsageSeen(ctx context.Context, token string, seen func(outcome string, h http.Header)) ([]Limit, error) {
+	body, err := a.get(ctx, "/api/oauth/usage", token, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +107,7 @@ func (a *API) Usage(ctx context.Context, token string) ([]Limit, error) {
 
 // Profile asks whose a login is.
 func (a *API) Profile(ctx context.Context, token string) (Profile, error) {
-	body, err := a.get(ctx, "/api/oauth/profile", token)
+	body, err := a.get(ctx, "/api/oauth/profile", token, nil)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -176,7 +182,7 @@ func (a *API) Renew(ctx context.Context, l Login, now time.Time) (Login, error) 
 	body, err := a.do(&c, req, func(status int, body []byte) error {
 		verdictless = status >= 500 // a gateway can report an error for a request the origin acted on
 		return tokenRefusal(status, body)
-	})
+	}, nil)
 	if err != nil {
 		if verdictless || wrote.Load() && errors.Is(err, ErrUnreachable) {
 			err = &noVerdict{err}
@@ -218,27 +224,33 @@ func (a *API) Renew(ctx context.Context, l Login, now time.Time) (Login, error) 
 	return l, nil
 }
 
-func (a *API) get(ctx context.Context, path, token string) ([]byte, error) {
+func (a *API) get(ctx context.Context, path, token string, seen func(string, http.Header)) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.Base+path, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
-	return a.do(a.Client, req, refusal)
+	return a.do(a.Client, req, refusal, seen)
 }
 
 // do sends req and returns the body of a 200. refused reads any other
-// answer but a 429.
-func (a *API) do(c *http.Client, req *http.Request, refused func(int, []byte) error) ([]byte, error) {
+// answer but a 429. seen, when not nil, is told the outcome.
+func (a *API) do(c *http.Client, req *http.Request, refused func(int, []byte) error, seen func(string, http.Header)) ([]byte, error) {
 	req.Header.Set("User-Agent", a.Agent)
 	start := time.Now()
 	resp, err := c.Do(req)
 	a.debug(req, resp, start)
 	if err != nil {
+		if seen != nil {
+			seen("no-answer", nil)
+		}
 		return nil, unreachable(err)
 	}
 	defer resp.Body.Close()
+	if seen != nil {
+		seen(fmt.Sprintf("http-%d", resp.StatusCode), resp.Header)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	switch {
 	case err != nil:

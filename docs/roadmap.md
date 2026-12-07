@@ -165,6 +165,7 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 | `list --usable-first`, `usableAt` in `list --json` | `claude-manager list --usable-first`: usable now first, then those at a limit by when they free up (header "usable in 40m"), then unknown; `account.FreesUp` also times the auto loop's wait for a recovery |
 | `rc` / `remote-control [NUM|EMAIL] [NAME]` | `claude-manager rc`: `run` with `remote-control` before the arguments for claude; NAME or `-n`, `-c` (`--continue`), `-w` (`--spawn worktree`), other options forwarded as typed |
 | `ui.orgTag` (auto/on/off) | `claude-manager config set ui.orgTag`: the `[org]` tag in `list` and `status` shows only where another account shares the email (auto, the default), always (on) or never (off); `--json`, the ambiguity chooser and the Limits page are unchanged (`map` and the app print no tag) |
+| `usage.requestLog` (opt-in) | `claude-manager config set usage.requestLog true`: one line in `claude-manager.log` per usage request: outcome, a 12-hex hash of the token, the slot, `request-id` and `cf-ray`, and `retry-after` on a 429; no email, never the token |
 | README "Tips", "Data locations", "Uninstall" | 10: `docs/accounts.md`, for this app |
 
 ## v3 — editing configuration
