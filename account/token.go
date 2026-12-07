@@ -46,6 +46,9 @@ func isSetupToken(s string) bool {
 
 func (b *Book) addTokenLocked(token, email string) (Account, error) {
 	token = strings.TrimSpace(token)
+	if isSessionKey(token) {
+		return Account{}, errSessionKey
+	}
 	if !isSetupToken(token) {
 		return Account{}, errNotSetupToken
 	}

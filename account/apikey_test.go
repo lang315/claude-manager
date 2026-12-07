@@ -226,3 +226,26 @@ func TestDuplicates(t *testing.T) {
 		t.Errorf("dups %v", d)
 	}
 }
+
+// A claude.ai session key (sk-ant-sid, the browser's cookie) is neither a
+// Console API key nor a setup-token: Claude Code can't sign in with it.
+func TestSessionKeyRefused(t *testing.T) {
+	b, _, _, _ := switchBook(t)
+	const sid = "sk-ant-sid01-0123456789abcdefghij"
+	if IsAPIKey(sid) {
+		t.Error("IsAPIKey took a session key")
+	}
+	if _, err := b.AddAPIKey(" "+sid+"\n", ""); !errors.Is(err, errSessionKey) {
+		t.Errorf("AddAPIKey: %v", err)
+	}
+	if _, err := b.AddToken(sid, ""); !errors.Is(err, errSessionKey) {
+		t.Errorf("AddToken: %v", err)
+	}
+	if blocks, _ := b.Blocks(); len(blocks) != 0 {
+		for _, a := range blocks {
+			if a.APIKey || a.Token {
+				t.Errorf("saved %+v", a)
+			}
+		}
+	}
+}
