@@ -247,7 +247,9 @@ func TestSignInEnv(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "leak")
 	dir, bin := filepath.FromSlash("/d"), filepath.FromSlash("/opt/x/bin/claude")
 	env := strings.Join(signInEnv(dir, bin), "\n")
-	if !strings.Contains(env, "CLAUDE_CONFIG_DIR="+dir) || !strings.Contains(env, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)) || strings.Contains(env, "leak") {
+	if !strings.Contains(env, "CLAUDE_CONFIG_DIR="+dir) || !strings.Contains(env, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)) || strings.Contains(env, "leak") ||
+		// claude's logout step deletes from the Anthropic profile store, which CLAUDE_CONFIG_DIR doesn't move.
+		!strings.Contains(env, "ANTHROPIC_CONFIG_DIR="+filepath.Join(dir, "anthropic")+"\n") {
 		t.Fatalf("env:\n%s", env)
 	}
 }

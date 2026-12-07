@@ -169,7 +169,9 @@ func watch(r io.Reader, on func(Event)) (last string) {
 // own folder leads PATH, for a claude that runs on a node installed beside
 // it.
 func signInEnv(dir, bin string) []string {
-	env := []string{"CLAUDE_CONFIG_DIR=" + dir, "PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH")}
+	// ANTHROPIC_CONFIG_DIR: claude's logout step deletes from the Anthropic profile
+	// store, which CLAUDE_CONFIG_DIR doesn't move: the real ~/.config/anthropic.
+	env := []string{"CLAUDE_CONFIG_DIR=" + dir, "ANTHROPIC_CONFIG_DIR=" + filepath.Join(dir, "anthropic"), "PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH")}
 	for _, k := range []string{"HOME", "USER", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)

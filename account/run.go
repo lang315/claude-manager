@@ -449,9 +449,11 @@ func ClaudeRunning(configDir string) (bool, error) {
 
 // authOverrides make claude go by a key or token over its config folder's
 // login (claude-swap's AUTH_OVERRIDE_ENV_VARS): a terminal opened as an
-// account runs without them, whatever the user's shell exports.
+// account runs without them, whatever the user's shell exports. So does
+// CLAUDE_SECURESTORAGE_CONFIG_DIR, which Claude Code exports to its shells
+// and which sends claude to another credential store than the profile's.
 var authOverrides = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-	"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"}
+	"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"}
 
 // liveTranscripts reports whether a live claude under root may be writing
 // the transcript at rel (<project>/<session>.jsonl, or a file in
