@@ -44,3 +44,14 @@ Upstream changes weighed and not ported, newest first.
 
 | Upstream | What | Why not |
 |---|---|---|
+| `7980fd2`, `f731a4a`, `e53e0c3` | `cswap desktop`: a Claude Desktop window per account, and purge waiting on its starts | Not chosen for this app yet (experimental upstream) |
+| `6339daf` | Usage bars coloured by severity in `list`/`status` on a terminal | Cosmetic; the CLI prints no ANSI |
+| `bb519a8`, `5779284` | Warnings for ignored `settings.json` keys; `settings.local.json` overlay | Settings live in `accounts.json` (`Prefs`), not in cswap's settings files |
+| `9bc2e1a`, `fc0039b` | Migration from the legacy `claude-swap` keyring service | No legacy service to migrate from |
+| `e943c1b` | `cswap run` notices to stderr | `run` opens its own Terminal window; stdout never carries claude's output |
+| `af13d26` | A switch under `CLAUDE_CONFIG_DIR=~/.claude` keeps the unsuffixed login | No switch happens while `CLAUDE_CONFIG_DIR` is set |
+| `bb4e41c`, `9fecc99`, `3c662d0` | Slot renumbering races in swap/move/run | Logins are keyed by account, not by slot number |
+| `5a57dbc`, `df883fd`, `d77d5f5` | A session profile's STALE marker; a cached scan of quarantined profiles | No STALE marker and no per-pass scan here |
+| `eaa9151` | Refresh the live login by the ids it carries | The app never renews the login in use |
+| `34e9482` | `cswap add`'s org-mismatch message | `add` identifies the account through the profile endpoint |
+| `7494bf7`, `390c504` | A refactor; an early step of #208 | Ported as the series' final state |
