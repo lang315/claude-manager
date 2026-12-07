@@ -326,3 +326,63 @@ func TestPurgeNoNoticeAndHoldNonNegative(t *testing.T) {
 		}
 	}
 }
+
+// claude-swap 9bc83a5: a window past its reset has no figure, no pace or
+// at-limit marker and no countdown, only "reset <clock>" in the clock column.
+func TestListRowsPassedWindow(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.Local)
+	a := account.Account{Email: "a@x", Added: true, ReadAt: now,
+		Limits: []account.Limit{
+			{Kind: "session", Percent: 100, ResetsAt: now.Add(-time.Hour)},
+			{Kind: "weekly_all", Percent: 22, ResetsAt: now.Add(26 * time.Hour)},
+			{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: now.Add(-2 * time.Hour)},
+		}}
+	rows := listRows(a, now)
+	if len(rows) != 3 {
+		t.Fatalf("rows %q", rows)
+	}
+	for _, r := range []string{rows[0], rows[2]} {
+		if strings.Contains(r, "%") || strings.Contains(r, "(!)") || strings.Contains(r, " in ") || !strings.Contains(r, "?") || !strings.Contains(r, "reset ") {
+			t.Errorf("passed row %q", r)
+		}
+	}
+	if !strings.Contains(rows[0], "reset  11:00") || !strings.Contains(rows[1], "22%") || !strings.Contains(rows[1], "resets Oct 27 14:00") {
+		t.Errorf("rows %q", rows)
+	}
+	if strings.Index(rows[0], "11:00") != strings.Index(rows[1], "Oct 27 14:00") {
+		t.Errorf("clocks not in one column:\n%s\n%s", rows[0], rows[1])
+	}
+}
+
+// A reading whose latest ask failed is headed by its age and the failure,
+// with its rows under it; one that only waits for its next poll is not.
+func TestListRowsHeadsAFailedReading(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.Local)
+	l := []account.Limit{{Kind: "session", Percent: 19, ResetsAt: now.Add(-43 * time.Hour)}, {Kind: "weekly_all", Percent: 22, ResetsAt: now.Add(3 * 24 * time.Hour)}}
+	a := account.Account{Email: "a@x", Added: true, ReadAt: now.Add(-45 * time.Hour), Limits: l, Err: "Rate limited by Anthropic."}
+	rows := listRows(a, now)
+	if len(rows) != 3 || rows[0] != "last read 1d 21h ago (Rate limited by Anthropic)" || !strings.Contains(rows[1], "?") || !strings.Contains(rows[2], "22%") {
+		t.Errorf("rows %q", rows)
+	}
+	// Still trusted (an hour old), but a failure a person should be told of at once.
+	a.ReadAt, a.WaitUntil = now.Add(-90*time.Minute), now.Add(time.Hour)
+	if rows := listRows(a, now); rows[0] != "last read 1h 30m ago (Rate limited by Anthropic)" {
+		t.Errorf("trusted: %q", rows)
+	}
+	// Too old to decide on and no failure: headed by its age alone.
+	a.Err, a.ReadAt = "", now.Add(-3*time.Hour)
+	if rows := listRows(a, now); rows[0] != "last read 3h 0m ago" || len(rows) != 3 {
+		t.Errorf("old: %q", rows)
+	}
+	// A reading only waiting for its poll keeps its age line at the end.
+	a.ReadAt = now.Add(-8 * time.Minute)
+	a.HeldUntil = now.Add(time.Hour)
+	if rows := listRows(a, now); strings.HasPrefix(rows[0], "last read") || rows[len(rows)-1] != "read 8m ago" {
+		t.Errorf("waiting: %q", rows)
+	}
+	// A dead login keeps its "last seen" line and no rows.
+	a.Err, a.ReadAt, a.HeldUntil = account.ErrInvalidGrant.Error(), now.Add(-2*time.Hour), time.Time{}
+	if rows := listRows(a, now); !strings.HasPrefix(rows[0], "last seen 22% used") || len(rows) != 2 {
+		t.Errorf("dead: %q", rows)
+	}
+}

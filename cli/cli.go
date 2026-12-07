@@ -1235,15 +1235,31 @@ func listHead(a account.Account) string {
 func listRows(a account.Account, now time.Time) []string {
 	var out []string
 	usable := a.Usable(now)
-	if !usable && a.Err != "" && len(a.Limits) > 0 && !a.ReadAt.IsZero() {
+	read := len(a.Limits) > 0 && !a.ReadAt.IsZero()
+	dead := read && a.Err != "" && usageStatus(a) != "unavailable" // a lapsed login: its last figure, no rows
+	// A reading whose latest ask failed, or too old to decide on, is headed
+	// by its age so no row below reads as current (claude-swap 9bc83a5).
+	headed := read && !dead && (a.Err != "" || !usable)
+	switch {
+	case dead:
 		p, _ := account.Fullest(a)
 		out = append(out, fmt.Sprintf("last seen %.0f%% used · %s ago", p, ago(now.Sub(a.ReadAt))))
+	case headed:
+		head := "last read " + ago(now.Sub(a.ReadAt)) + " ago"
+		if a.Err != "" {
+			head += " (" + strings.TrimSuffix(a.Err, ".") + ")"
+		}
+		out = append(out, head)
 	}
 	for _, l := range a.Limits {
-		if !usable && a.Err != "" {
+		if a.Err != "" && !usable && !headed {
 			break
 		}
 		body := fmt.Sprintf("%3.0f%%", l.Percent)
+		if l.Passed(now) { // the figure is the window that ended: none, and no marker
+			out = append(out, fmt.Sprintf("%-22s %4s   %-6s %s", l.Label()+":", "?", "reset", clock(l.ResetsAt, now)))
+			continue
+		}
 		if l.Kind == "extra_usage" && l.Cap > 0 {
 			body += fmt.Sprintf("   %s / %s", money(l.Used, l.Currency), money(l.Cap, l.Currency))
 		}
@@ -1258,10 +1274,10 @@ func listRows(a account.Account, now time.Time) []string {
 		}
 		out = append(out, fmt.Sprintf("%-22s %s", l.Label()+":", body))
 	}
-	if usable && now.Sub(a.ReadAt) >= time.Minute {
+	if usable && !headed && now.Sub(a.ReadAt) >= time.Minute {
 		out = append(out, "read "+ago(now.Sub(a.ReadAt))+" ago")
 	}
-	if a.Err != "" {
+	if a.Err != "" && !headed {
 		out = append(out, a.Err)
 	}
 	if !a.GoodUntil.IsZero() {

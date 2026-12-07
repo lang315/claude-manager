@@ -52,7 +52,7 @@ func (a *App) Tray() (title string, items []TrayItem) {
 	items = append(items, TrayItem{})
 	for _, b := range l.blocks {
 		if b.InUse {
-			title = trayTitle(b, a.prefs)
+			title = trayTitle(b, a.prefs, now)
 		}
 		name := b.Email
 		if name == "" {
@@ -164,8 +164,9 @@ func health(on bool, read, now time.Time, every time.Duration) string {
 // trayTitle is the menu bar title for the account in use, as claude-swap's
 // format_title: its name, "rejected (!)", its five-hour and 7-day shares
 // (or one, or none: the title percentage), then each model's weekly share
-// when title_scoped is on, joined by " · ".
-func trayTitle(b account.Account, p account.Prefs) string {
+// when title_scoped is on, joined by " · ". A window past its reset reads
+// "?" (claude-swap's _title_figure): the figure is the window that ended.
+func trayTitle(b account.Account, p account.Prefs, now time.Time) string {
 	mode := p.TrayMode()
 	if mode == "compact" { // beside the icon, the share of the fuller window alone
 		for _, x := range b.Limits {
@@ -173,7 +174,7 @@ func trayTitle(b account.Account, p account.Prefs) string {
 				return "!"
 			}
 		}
-		if f, ok := fullest(b); ok {
+		if f, ok := fullest(b, now); ok {
 			return fmt.Sprintf("%.0f%%", f)
 		}
 		return ""
@@ -193,12 +194,12 @@ func trayTitle(b account.Account, p account.Prefs) string {
 		switch {
 		case (x.Kind == "session" || x.Kind == "five_hour") && mode != "7d" && mode != "off",
 			(x.Kind == "weekly_all" || x.Kind == "seven_day") && mode != "5h" && mode != "off":
-			s = append(s, fmt.Sprintf("%.0f%%", x.Percent))
+			s = append(s, figure(x, now))
 		}
 	}
 	for _, x := range b.Limits {
 		if x.Kind == "weekly_scoped" && x.Scope != "" && p.TrayScoped {
-			s = append(s, fmt.Sprintf("%s %.0f%%", x.Scope, x.Percent))
+			s = append(s, x.Scope+" "+figure(x, now))
 		}
 	}
 	return strings.Join(s, " · ") // none at all: the icon alone
@@ -214,10 +215,22 @@ func localPart(email string) string {
 	return local
 }
 
-// fullest is the highest share used of b's five-hour and 7-day windows.
-func fullest(b account.Account) (float64, bool) {
+// figure is x's share as "47%", or "?" once its reset has passed.
+func figure(x account.Limit, now time.Time) string {
+	if x.Passed(now) {
+		return "?"
+	}
+	return fmt.Sprintf("%.0f%%", x.Percent)
+}
+
+// fullest is the highest share used of b's five-hour and 7-day windows,
+// leaving out one past its reset.
+func fullest(b account.Account, now time.Time) (float64, bool) {
 	p, ok := 0.0, false
 	for _, x := range b.Limits {
+		if x.Passed(now) {
+			continue
+		}
 		switch x.Kind {
 		case "session", "five_hour", "weekly_all", "seven_day":
 			p, ok = max(p, x.Percent), true
@@ -234,15 +247,19 @@ func windows(b account.Account, now time.Time) string {
 		var seg string
 		switch x.Kind {
 		case "session", "five_hour":
-			seg = fmt.Sprintf("5h %.0f%%", x.Percent)
+			seg = "5h " + figure(x, now)
 		case "weekly_all", "seven_day":
-			seg = fmt.Sprintf("7d %.0f%%", x.Percent)
+			seg = "7d " + figure(x, now)
 		case "weekly_scoped":
-			seg = fmt.Sprintf("%s %.0f%%", x.Scope, x.Percent)
+			seg = x.Scope + " " + figure(x, now)
 		case "extra_usage":
 			s = append(s, fmt.Sprintf("extra %.0f%%", x.Percent))
 			continue
 		default:
+			continue
+		}
+		if x.Passed(now) {
+			s = append(s, seg)
 			continue
 		}
 		if x.Percent >= 100 || x.Refused {

@@ -161,6 +161,7 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 | README "How it works": a target's token freshened before a switch | 23: a target whose saved login lapses within 10 minutes is renewed before the switch; a refused one is quarantined and not switched to |
 | README "How it works": plan refreshed every six hours | Covered: the plan comes with each login (its `subscriptionType`) |
 | README "JSON output" | 9: `list`, `status`, `switch` take `--json` (cswap's schema 1); `auto --once --json` prints one event |
+| A window past its reset shows `?` and its reset clock; a reading that failed to refresh is headed "last read X ago (why)" | `list`, `status`, the menu bar title, rows and tooltip, the icon (an empty bar) and the Limits page (`Limit.Passed`); `--json` is unchanged, as cswap's |
 | README "Tips", "Data locations", "Uninstall" | 10: `docs/accounts.md`, for this app |
 
 ## v3 — editing configuration

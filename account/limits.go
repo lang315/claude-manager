@@ -206,3 +206,11 @@ func when(s string) time.Time {
 	}
 	return t
 }
+
+// Passed is claude-swap's window_reset_passed: the window's reset has come,
+// so Percent describes the window that ended and is shown as no figure. A
+// limit with no reset has not passed one, and extra usage is spend, not a
+// window.
+func (l Limit) Passed(now time.Time) bool {
+	return l.Kind != "extra_usage" && !l.ResetsAt.IsZero() && !now.Before(l.ResetsAt)
+}

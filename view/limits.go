@@ -259,20 +259,29 @@ func (l *limits) block(c *ui.Context, a *App, pal *palette, b account.Account, n
 
 // limitRow is one limit: its name, a meter, the share used and the reset,
 // then "Limit reached" or, for a weekly window used faster than its week
-// goes, "Ahead of pace".
+// goes, "Ahead of pace". A window past its reset (claude-swap 9bc83a5) has
+// an empty meter, "?" and none of those: its figure is the window that ended.
 func limitRow(c *ui.Context, pal *palette, x account.Limit, readAt, now time.Time, line float64) {
+	passed := x.Passed(now)
+	pct, figure := x.Percent, fmt.Sprintf("%.0f%%", x.Percent)
+	if passed {
+		pct, figure = 0, "?"
+	}
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, x.Label()).Width(150).SingleLine()
 		ui.Box(c).Grow(1).Children(func() {
-			meter(c, pal, x.Percent).Label(x.Label())
+			meter(c, pal, pct).Label(x.Label())
 			if line > 0 { // claude-swap's tick: where auto-switch moves off
 				ui.Box(c).Absolute().LeftPercent(float32(line)).Top(-3).Bottom(-3).Width(2).Background(pal.ink).
 					Tooltip(fmt.Sprintf("Auto-switch line: %g%%", line))
 			}
 		})
-		num(c, fmt.Sprintf("%.0f%%", x.Percent)).Width(44)
+		num(c, figure).Width(44)
 		ui.Text(c, rowNote(x, now)).TextColor(pal.muted).Width(150).SingleLine()
 		switch {
+		case passed:
+			ui.Text(c, "").Width(100)
+			return
 		case x.Refused:
 			ui.Text(c, "Refused").Bold().Width(100).SingleLine().Tooltip("Anthropic refused the account's requests until the reset.")
 			return
@@ -293,6 +302,9 @@ func limitRow(c *ui.Context, pal *palette, x account.Limit, readAt, now time.Tim
 func rowNote(x account.Limit, now time.Time) string {
 	if x.Kind == "extra_usage" {
 		return fmt.Sprintf("%.2f of %.2f %s", x.Used, x.Cap, x.Currency)
+	}
+	if x.Passed(now) {
+		return "reset " + clock(x.ResetsAt, now)
 	}
 	return resets(x.ResetsAt, now)
 }
