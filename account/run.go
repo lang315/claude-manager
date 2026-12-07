@@ -93,7 +93,7 @@ func (b *Book) readyRun(key string, share Share) (string, error) {
 		return "", errNotAdded
 	}
 	a := &b.added[i]
-	if key == h.accountKey() && !b.inUseSignedOut(key) { // claude-swap: the fast path only on a usable login
+	if key == b.loginKey() && !b.inUseSignedOut(key) { // claude-swap: the fast path only on a usable login
 		return "", ErrRunInUse
 	}
 	if a.Terminal.Dir != "" {
@@ -161,10 +161,35 @@ func (b *Book) readyRun(key string, share Share) (string, error) {
 // login for it holds no usable token, and a login is saved for it: Run
 // then opens it from a profile, as claude-swap does.
 func (b *Book) InUseSignedOut(key string) bool {
-	if b.Home == nil || key != b.Home.accountKey() {
+	if b.Home == nil || key != b.loginKey() {
 		return false
 	}
 	return b.inUseSignedOut(key)
+}
+
+// loginKey is the account whose login Claude Code holds, from the login
+// itself: the ids it carries, else the added account saving its refresh
+// token. ~/.claude.json only names an account, and another host can
+// relabel it (claude-swap's e0c5798), so it answers when the login can't
+// be read or says nothing. Home is not nil.
+func (b *Book) loginKey() string {
+	lb, err := b.Home.readLive(b.Vault)
+	if err != nil || lb.data == nil {
+		return b.Home.accountKey()
+	}
+	if k := keyOf(oauthOf(lb.data)); k != "" {
+		return k
+	}
+	if l, err := parseLogin(lb.data); err == nil && l.RefreshToken != "" {
+		for _, a := range b.added {
+			if saved, err := b.Vault.Get(ParkService, a.Key()); err == nil {
+				if s, err := parseLogin(saved); err == nil && s.RefreshToken == l.RefreshToken {
+					return a.Key()
+				}
+			}
+		}
+	}
+	return b.Home.accountKey()
 }
 
 func (b *Book) inUseSignedOut(key string) bool {

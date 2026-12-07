@@ -783,3 +783,32 @@ func TestSeedTheme(t *testing.T) {
 		}
 	}
 }
+
+// ~/.claude.json names alice but Claude Code's login is bob's (another host
+// relabelled the config): bob is the account in use, alice is not
+// (claude-swap e0c5798).
+func TestRunGoesByTheLoginNotTheConfig(t *testing.T) {
+	r := newRunBook(t)
+	r.b.Refresh(ctx, true) // alice is added by following her login
+	must(t, r.v.Put(liveDefault, "me", withUUIDs(t, stored(t, login("bob-live", "bob-rt-live", t0.Add(time.Hour))), bob)))
+	must(t, r.b.Run(alice.Key(), "/work", both))
+	if want := [][2]string{{"/work", r.b.profile(alice.Key())}}; !slices.Equal(r.launched, want) {
+		t.Errorf("launched %q, want %q: alice is not the account in use", r.launched, want)
+	}
+	if err := r.b.Run(bob.Key(), "/work", both); !errors.Is(err, ErrRunInUse) {
+		t.Errorf("Run bob = %v, want ErrRunInUse: his login is the one in use", err)
+	}
+
+	r = newRunBook(t)
+	r.b.Refresh(ctx, true)
+	must(t, r.v.Put(liveDefault, "me", []byte(`{"claudeAiOauth":{"accessToken":"","refreshToken":"","accountUuid":"bob","organizationUuid":"org-b"}}`)))
+	if r.b.InUseSignedOut(alice.Key()) || !r.b.InUseSignedOut(bob.Key()) {
+		t.Error("InUseSignedOut: the signed-out login is bob's, not alice's")
+	}
+
+	// A login without ids is whose saved login holds its refresh token.
+	must(t, r.v.Put(liveDefault, "me", stored(t, login("bob-live", "bob-rt", t0.Add(time.Hour)))))
+	if k := r.b.loginKey(); k != bob.Key() {
+		t.Errorf("loginKey = %q, want bob's", k)
+	}
+}
