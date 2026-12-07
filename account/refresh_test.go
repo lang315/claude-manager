@@ -1,11 +1,14 @@
 package account
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,15 +101,29 @@ func TestRefreshKeepsTheInUseNumbersWhenItsLoginLapses(t *testing.T) {
 	}
 }
 
-func TestRefreshRenewsAnAddedLoginFirst(t *testing.T) {
+// An idle login is renewed after the usage endpoint refuses it, not ahead of
+// its expiry (claude-swap 8042fe0): a refresh token is spent once it is sent,
+// so it isn't sent on a connection that has not yet failed a cheaper request.
+func TestRefreshRenewsAnAddedLoginOnlyWhenRefused(t *testing.T) {
 	f := newAnthropic()
+	f.usage["bob-1"] = 30
+	b, _, _, _ := newBook(t, f)
+	if _, err := b.keep(login("bob-1", "bob-rt", t0.Add(time.Minute)).Marshal(), bob, nil); err != nil {
+		t.Fatal(err)
+	}
+	b.Refresh(ctx, false)
+	if c := f.took(); slices.Contains(c, "renew bob-rt") {
+		t.Fatalf("renewed ahead of its expiry: %v", c)
+	}
+
+	f = newAnthropic()
 	f.usage["bob-2"], f.renewed["bob-rt"] = 30, "bob-2"
 	b, v, _, _ := newBook(t, f)
-	if _, err := b.keep(login("bob-1", "bob-rt", t0.Add(renewAhead-time.Second)).Marshal(), bob, nil); err != nil {
+	if _, err := b.keep(login("bob-1", "bob-rt", t0.Add(-time.Minute)).Marshal(), bob, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := b.Refresh(ctx, false)
-	if c := f.took(); !slices.Equal(c, []string{"renew bob-rt", "usage bob-2", "profile bob-2"}) { // its plan, every 6 hours
+	if c := f.took(); !slices.Equal(c, []string{"usage bob-1", "renew bob-rt", "usage bob-2", "profile bob-2"}) { // its plan, every 6 hours
 		t.Fatalf("calls %v", c)
 	}
 	blob, _ := v.Get(ParkService, "bob/org-b")
@@ -643,5 +660,96 @@ func TestDueCappedAtAReset(t *testing.T) {
 		if got := b.due(&c.a, c.active, false); !got.Equal(c.want) {
 			t.Errorf("%s: due %v, want %v", c.name, got.Sub(t0), c.want.Sub(t0))
 		}
+	}
+}
+
+// Each refresh POST is bracketed in the log, and one that went out without a
+// verdict on the grant (claude-swap f331069, 3914c76) warns that the refresh
+// token on disk may be spent; one that never left, or was answered, doesn't.
+// No line holds a token.
+func TestRenewLogsEachPost(t *testing.T) {
+	reset := func(w http.ResponseWriter, r *http.Request) { // reads the request, then drops the connection
+		c, _, _ := w.(http.Hijacker).Hijack()
+		c.Close()
+	}
+	for _, c := range []struct {
+		name        string
+		handler     http.HandlerFunc // nil: a token endpoint nobody listens on
+		saved, warn bool
+	}{
+		{"saved", func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, `{"access_token":"bob-at2","refresh_token":"bob-rt2","expires_in":60}`)
+		}, true, false},
+		{"refused", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":"invalid_grant"}`)
+		}, false, false},
+		{"rate limited", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }, false, false},
+		{"server error", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			io.WriteString(w, `{"refresh_token":"bob-rt"}`)
+		}, false, true},
+		{"reset mid-reply", reset, false, true},
+		{"unreadable reply", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			io.WriteString(w, `{"refresh_token":"bob-rt"`)
+		}, false, true},
+		{"answer without a token", func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, `{"refresh_token":"bob-rt"}`)
+		}, false, true},
+		{"nobody listening", nil, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, _, _, _ := newBook(t, newAnthropic())
+			var log bytes.Buffer
+			b.Log = &log
+			if c.handler != nil {
+				srv := httptest.NewServer(c.handler)
+				defer srv.Close()
+				b.API.AuthBase = srv.URL
+			} else {
+				srv := httptest.NewServer(nil)
+				b.API.AuthBase = srv.URL
+				srv.Close()
+			}
+			_, err := b.keep(login("bob-at", "bob-rt", t0.Add(time.Hour)).Marshal(), bob, json.RawMessage(bobAccount))
+			must(t, err)
+			b.Refresh(ctx, true)
+			out := log.String()
+			if !strings.Contains(out, "Refreshing bob@example.com") {
+				t.Errorf("no line before the POST:\n%s", out)
+			}
+			if got := strings.Contains(out, "saved its successor"); got != c.saved {
+				t.Errorf("saved line = %v:\n%s", got, out)
+			}
+			if got := strings.Contains(out, "ended without a successor"); got == c.saved {
+				t.Errorf("ended line = %v:\n%s", got, out)
+			}
+			if got := strings.Contains(out, "may be spent"); got != c.warn {
+				t.Errorf("warning = %v:\n%s", got, out)
+			}
+			if strings.Contains(out, "bob-rt") || strings.Contains(out, "bob-at") {
+				t.Errorf("a token in the log:\n%s", out)
+			}
+		})
+	}
+}
+
+// In a shell with CLAUDE_CONFIG_DIR set the login in use is the profile's,
+// and the default login's saved copy shares the grant the default Claude
+// Code renews: it is read, never renewed (claude-swap f199bb3).
+func TestRefreshNeverRenewsTheDefaultLoginFromAProfile(t *testing.T) {
+	b, _, h, f := switchBook(t)
+	b.Home, b.DefaultConfig = nil, h.ClaudeJSON
+	must(t, os.WriteFile(h.ClaudeJSON, []byte(`{"oauthAccount":{"accountUuid":"bob","organizationUuid":"org-b","emailAddress":"bob@example.com"}}`), 0o600))
+	b.Live = func() (Login, error) { return login("alice-at", "alice-rt", t0.Add(time.Hour)), nil }
+	f.usage["alice-at"] = 10
+	f.renewed["bob-rt"] = "bob-at2" // bob-at is refused: the saved copy is stale
+	got, _ := b.Refresh(ctx, true)
+	if slices.Contains(f.took(), "renew bob-rt") {
+		t.Error("the default login's grant was posted from a profile")
+	}
+	if a := blockOf(t, got, "bob@example.com"); a.Err != LiveExpired {
+		t.Errorf("bob = %+v", a)
 	}
 }

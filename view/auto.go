@@ -222,7 +222,7 @@ func (l *limits) autoDialogs(c *ui.Context, a *App) {
 		ui.Column(c).Gap(12).Padding(20).Width(460).Children(func() {
 			ui.Text(c, "Auto-Switch Settings").FontSize(17).Bold()
 			ui.Text(c, "Switches before the account in use reaches a line, to the added account the strategy picks.").Wrap()
-			field("Five-hour line (%)", func() { ui.NumberInput(c, &u.draft.Line, 50, 99.9, 1) })
+			field("Five-hour line (%)", func() { ui.NumberInput(c, &u.draft.Line, 40, 99.9, 1) })
 			ui.Checkbox(c, &u.weekly, "A separate line for the weekly window")
 			if u.weekly {
 				field("Weekly line (%)", func() { ui.NumberInput(c, &u.draft.WeeklyLine, 50, 99.9, 1) })
@@ -272,7 +272,7 @@ func (l *limits) autoDialogs(c *ui.Context, a *App) {
 			ui.Text(c, u.tuned.Email).FontSize(17).Bold()
 			ui.Checkbox(c, &u.ownLine, "Its own five-hour line")
 			if u.ownLine {
-				field("Five-hour line (%)", func() { ui.NumberInput(c, &u.line, 50, 99.9, 1) })
+				field("Five-hour line (%)", func() { ui.NumberInput(c, &u.line, 40, 99.9, 1) })
 			}
 			field("Priority (0–1000)", func() { ui.NumberInput(c, &u.priority, 0, 1000, 1) })
 			ui.Text(c, "Only the By priority strategy uses it: higher goes first.").FontSize(12).Wrap()

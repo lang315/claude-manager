@@ -5,7 +5,7 @@ import "testing"
 func TestSettings(t *testing.T) {
 	b, _, _, _ := switchBook(t)
 	for key, bad := range map[string]string{
-		"autoswitch.threshold": "40", "autoswitch.intervalSeconds": "5", "autoswitch.strategy": "worst",
+		"autoswitch.threshold": "39.9", "autoswitch.weeklyThreshold": "49.9", "autoswitch.intervalSeconds": "5", "autoswitch.strategy": "worst",
 		"ui.theme": "pink", "updates.check": "maybe", "autoswitch.unhealthyTicks": "0", "nope": "1",
 		"menubar.showAccountName": "maybe", "menubar.titleScoped": "2", "ui.keepDisplay": "maybe",
 	} {
@@ -168,5 +168,24 @@ func TestMenubarTitleBothFromBefore(t *testing.T) {
 	}
 	if m := (Prefs{TrayTitle: "compact", Stored: []string{"menubar.title"}}).TrayMode(); m != "compact" {
 		t.Errorf("compact set reads %q", m)
+	}
+}
+
+// The switch-away line goes down to 40, global and per account; the weekly
+// line stays at 50.
+func TestLineFloor(t *testing.T) {
+	b, _, _, _ := switchBook(t)
+	if err := b.Set("autoswitch.threshold", "40"); err != nil {
+		t.Error(err)
+	}
+	if s, _ := b.AutoSettings(); s.Line != 40 {
+		t.Errorf("global line %v", s.Line)
+	}
+	must(t, b.SetAccountAuto(bob.Key(), false, 40, 0))
+	blocks, _ := b.Blocks()
+	for _, a := range blocks {
+		if a.Email == bob.Email && a.Line != 40 {
+			t.Errorf("own line %v", a.Line)
+		}
 	}
 }

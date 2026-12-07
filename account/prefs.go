@@ -147,7 +147,7 @@ func settingOf(key string, s Auto, p Prefs) Setting {
 	}
 	switch key {
 	case "autoswitch.threshold":
-		return Setting{key, f(s.Line), f(d.Line), "50–99.9", false}
+		return Setting{key, f(s.Line), f(d.Line), "40–99.9", false}
 	case "autoswitch.weeklyThreshold":
 		return Setting{key, weekly(s), "", "50–99.9, or unset for the threshold", false}
 	case "autoswitch.intervalSeconds":
@@ -235,7 +235,7 @@ func (b *Book) Set(key, value string) error {
 	case "autoswitch.threshold":
 		s.Line = d.Line
 		if !unset {
-			s.Line, err = num(50, 99.9)
+			s.Line, err = num(40, 99.9)
 		}
 	case "autoswitch.weeklyThreshold":
 		s.WeeklyLine = 0

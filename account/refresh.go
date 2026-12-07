@@ -22,8 +22,7 @@ import (
 const LiveExpired = "Claude Code's sign-in has expired. Open Claude Code to renew it."
 
 const (
-	floor      = 3 * time.Minute // an account is read at most this often, unless forced
-	renewAhead = 5 * time.Minute // an added login is renewed this long before it lapses
+	floor = 3 * time.Minute // an account is read at most this often, unless forced
 )
 
 var errLiveExpired = errors.New(LiveExpired)
@@ -297,7 +296,8 @@ func rateLimitWait(asked time.Duration, n int) time.Duration {
 
 // nearLine reports whether auto-switch is on and the account in use, as
 // last read, is within 15 points of a line or can't be read: then every
-// account is watched closely (claude-swap's ESCALATION_MARGIN_PCT).
+// account is watched closely (claude-swap's ESCALATION_MARGIN_PCT). Not
+// while it is blind and its count is running (claude-swap ba9387d).
 func (b *Book) nearLine(now time.Time) bool {
 	if !b.settings().On {
 		return false
@@ -308,6 +308,12 @@ func (b *Book) nearLine(now time.Time) bool {
 	}
 	if a == nil {
 		return false
+	}
+	if blind(*a, b.settings(), now) {
+		// Waiting out the count on a reading that can't move: the others keep
+		// their plan, and are read once it has run out, for a landing to be
+		// measured in this pass.
+		return b.unreadableKey == a.Key() && !b.unreadable.IsZero() && now.Sub(b.unreadable) >= b.settings().failoverAfter()
 	}
 	st, ok := stand(*a, b.settings())
 	return !ok || !usable(*a, now) || st.room <= 15
@@ -354,8 +360,8 @@ func (b *Book) due(a *Account, active, near bool) time.Time {
 	return due
 }
 
-// readOwn reads an added account's limits with its own login: renewed
-// first when it is about to lapse, and once more when Anthropic refuses it.
+// readOwn reads an added account's limits with its own login, renewed once
+// when Anthropic refuses it.
 func (b *Book) readOwn(ctx context.Context, a *Account, held string, now time.Time) ([]Limit, string, error) {
 	blob, err := b.savedLogin(a.Key())
 	if errors.Is(err, ErrNotFound) {
@@ -376,11 +382,9 @@ func (b *Book) readOwn(ctx context.Context, a *Account, held string, now time.Ti
 	if dead {
 		return nil, "", ErrInvalidGrant
 	}
-	if l.expiresBy(now.Add(renewAhead)) {
-		if l, err = b.renew(ctx, a, blob, l, held, now); err != nil {
-			return nil, "", err
-		}
-	}
+	// The usage read goes first even past the expiry (claude-swap's 8042fe0): a
+	// refresh token is spent once sent, so it isn't sent on a connection that
+	// has failed nothing cheaper; Anthropic answers an expired token 401.
 	limits, err := b.API.Usage(ctx, l.AccessToken)
 	if errors.Is(err, ErrUnauthorized) {
 		if l, err = b.renew(ctx, a, blob, l, held, now); err != nil {
@@ -392,10 +396,15 @@ func (b *Book) readOwn(ctx context.Context, a *Account, held string, now time.Ti
 }
 
 func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held string, now time.Time) (Login, error) {
-	if held != "" && l.RefreshToken == held { // Claude Code's to renew: two renewers break the chain
+	if held != "" && l.RefreshToken == held || b.defaultHolds(a.Key()) { // Claude Code's to renew: two renewers break the chain
 		return l, errLiveExpired
 	}
+	b.logf("Refreshing %s's sign-in.", a.Email)
 	fresh, err := b.API.Renew(ctx, l, now)
+	var lost *noVerdict
+	if errors.As(err, &lost) {
+		b.logf("%s's refresh got no usable reply: its refresh token on disk may be spent. Sign in again if the next refresh is refused.", a.Email)
+	}
 	if errors.Is(err, ErrInvalidGrant) {
 		b.side.Lock()
 		if b.dead == nil {
@@ -407,6 +416,7 @@ func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held
 		b.event("quarantined:"+a.Key(), "Account quarantined", a.Email+"'s sign-in was refused: sign in again to it.")
 	}
 	if err != nil {
+		b.logf("%s's refresh ended without a successor: %v", a.Email, err)
 		return l, err
 	}
 	saved := withTokens(blob, fresh)
@@ -424,11 +434,25 @@ func (b *Book) renew(ctx context.Context, a *Account, blob []byte, l Login, held
 			b.logf("%s's renewed sign-in couldn't be kept on disk either: %v", a.Email, werr)
 		}
 		b.logf("%s's renewed sign-in couldn't be saved to the keychain yet: %v", a.Email, err)
+	} else {
+		b.logf("%s's refresh saved its successor.", a.Email)
 	}
 	if fresh.RefreshTokenExpiresAt > 0 {
 		a.GoodUntil = time.UnixMilli(fresh.RefreshTokenExpiresAt)
 	}
 	return fresh, nil
+}
+
+// defaultHolds reports whether key is the default login's account while this
+// process reads a profile's (no Home: CLAUDE_CONFIG_DIR is set). The default
+// Claude Code renews the grant its saved copy shares, whichever login is in
+// use here (claude-swap's _is_default_login_from_another_profile).
+func (b *Book) defaultHolds(key string) bool {
+	if b.Home != nil || b.DefaultConfig == "" {
+		return false
+	}
+	data, err := os.ReadFile(b.DefaultConfig)
+	return err == nil && keyOf(oauthAccountOf(data)) == key
 }
 
 // RetryAt is when a failed read is tried again; zero when none failed.

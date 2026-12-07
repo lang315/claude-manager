@@ -71,7 +71,7 @@ func (s Auto) failoverAfter() time.Duration {
 func DefaultAuto() Auto { return Auto{Line: 90, Cooldown: 300, Margin: 10, Strategy: Best} }
 
 func (s Auto) clamped() Auto {
-	s.Line = clamp(s.Line, 50, 99.9)
+	s.Line = clamp(s.Line, 40, 99.9)
 	if s.WeeklyLine != 0 {
 		s.WeeklyLine = clamp(s.WeeklyLine, 50, 99.9)
 	}
@@ -144,15 +144,15 @@ type Decision struct {
 	Blocked        bool // it should move, and no account has room
 	Hold           bool // the idle hold: Claude Code's sign-in lapsed, nothing changes until the user is back
 
-	trigger    string    // at-limit, proactive, consume, priority or failover
+	trigger    string    // at-limit, proactive, consume, priority, failover or active-stale
 	from       string    // the account left
 	leftLH     float64   // its line headroom then
 	leftResets time.Time // its binding window's reset then
 	next       []Account // the candidates after To, in rank, for when To's sign-in can't be renewed
 }
 
-// Trigger is why auto-switch moves: at-limit, proactive, consume, priority
-// or failover; "" when it stays.
+// Trigger is why auto-switch moves: at-limit, proactive, consume, priority,
+// failover or active-stale; "" when it stays.
 func (d Decision) Trigger() string { return d.trigger }
 
 // memo is what auto-switch remembers between ticks, in memory as
@@ -191,6 +191,7 @@ func (b *Book) setAutoState(s *autoState) {
 type memo struct {
 	last       time.Time
 	failover   bool
+	stale      bool   // the account in use is refused reads (429), its reading too old to stay on
 	barTo      string // the account auto-switch landed on
 	barFrom    string // the account it left
 	leftLH     float64
@@ -239,16 +240,35 @@ func usable(a Account, now time.Time) bool {
 	return false
 }
 
-// released reports whether the account barred since auto-switch left it,
+// blind reports whether a 429 keeps the account in use from being read: its
+// last reading is older than fresh (or gone, or no longer trusted) and below
+// every line. One at or over a line is acted on, however old: usage only
+// rises within a window, so the reading is a lower bound, and a lower bound
+// shows a line reached, never that the account is still under it (claude-swap
+// 390c504, 71fb686: a frozen 70% under a 90 line while the account stood at
+// 96%).
+func blind(a Account, s Auto, now time.Time) bool {
+	if a.Err != (&RateLimited{}).Error() || !a.ReadAt.IsZero() && now.Sub(a.ReadAt) <= fresh {
+		return false
+	}
+	st, ok := stand(a, s)
+	return !usable(a, now) || !ok || !st.over
+}
+
+// released reports whether the account a barred since auto-switch left it,
 // standing at st, may be landed on again from act: it recovered (its
 // headroom grew by 3 points, its binding reset came 5 minutes nearer, or,
 // left on a failover, it is under its lines) and leads by the all-over
-// margin. claude-swap's _left_account_recovered and _all_above_margin_met.
-func (m memo) released(st, act standing, now time.Time) bool {
+// margin. One left on an active-stale move, its reads refused, is released
+// no sooner than a read of it succeeds. claude-swap's _left_account_recovered
+// and _all_above_margin_met.
+func (m memo) released(a Account, st, act standing, now time.Time) bool {
 	var recovered bool
 	switch {
-	case m.leftWhy == "failover":
-		// Left unread: under its lines, or resetting well before the one in
+	case m.leftWhy == "active-stale" && a.Err != "":
+		return false // the number it shows is the one that was not trusted
+	case m.leftWhy == "failover" || m.leftWhy == "active-stale":
+		// Left unread (or, an active-stale move, with no reading it trusted): under its lines, or resetting well before the one in
 		// use (within 4 hours when the latter's reset is unknown).
 		recovered = !st.over || !st.resets.IsZero() &&
 			(act.resets.IsZero() && st.resets.Sub(now) <= recoveryHorizon || !act.resets.IsZero() && st.resets.Before(act.resets.Add(-recoverySlack)))
@@ -345,8 +365,11 @@ func decide(now time.Time, s Auto, accts []Account, m memo) Decision {
 	var active Account
 	var act standing
 	var trigger string
-	if m.failover && i >= 0 {
+	if (m.failover || m.stale) && i >= 0 {
 		active, trigger = accts[i], "failover"
+		if m.stale {
+			trigger = "active-stale"
+		}
 		act, _ = stand(active, s)
 	} else {
 		if i < 0 || !usable(accts[i], now) {
@@ -394,7 +417,27 @@ func decide(now time.Time, s Auto, accts []Account, m memo) Decision {
 		a   Account
 	}
 	var out []ranked
-	if priority {
+	if trigger == "active-stale" {
+		// The move is made because the account in use can't be measured, so
+		// the landing must be: read lately with no failed read since, and the
+		// margin of room under every line (what a consume-first landing needs,
+		// for the same reason: the cooldown it starts mustn't hold on an
+		// account about to cross). No no-return bar; the account left is
+		// held out by released. Ranked as the strategy ranks a forced move.
+		for _, c := range cands {
+			if c.a.Err != "" || now.Sub(c.a.ReadAt) > fresh || c.st.room <= 0 || c.st.room < s.Margin {
+				continue
+			}
+			key := []float64{-c.st.lh}
+			switch {
+			case priority:
+				key = []float64{-c.st.priority, resetKey(c.st.weekly)}
+			case consume || s.Strategy == WeeklyFirst:
+				key = []float64{resetKey(c.st.weekly), -c.st.lh}
+			}
+			out = append(out, ranked{key, c.a})
+		}
+	} else if priority {
 		key := func(st standing) []float64 { return []float64{-st.priority, resetKey(st.weekly)} }
 		for _, c := range cands {
 			if c.st.over || trigger != "failover" && !act.over && !active.AutoOff && slices.Compare(key(c.st), key(act)) >= 0 {
@@ -412,7 +455,7 @@ func decide(now time.Time, s Auto, accts []Account, m memo) Decision {
 			st := c.st
 			if trigger == "proactive" || trigger == "consume" {
 				// The no-return bar holds only while auto-switch's own landing is in use.
-				if m.barTo == active.Key() && c.a.Key() == m.barFrom && !m.released(st, act, now) {
+				if m.barTo == active.Key() && c.a.Key() == m.barFrom && !m.released(c.a, st, act, now) {
 					continue
 				}
 				switch {
@@ -454,6 +497,11 @@ func decide(now time.Time, s Auto, accts []Account, m memo) Decision {
 		}
 	}
 	slices.SortStableFunc(out, func(x, y ranked) int { return slices.Compare(x.key, y.key) })
+	if len(out) == 0 && trigger == "active-stale" {
+		// Staying is the decision, not a block: nothing measured is better, and
+		// a key is the last resort for an account that must be left (claude-swap 447e759).
+		return Decision{Why: "The account in use is rate limited and can't be read; staying, no other account was read lately with room to spare."}
+	}
 	if len(out) == 0 && s.Keys && trigger != "consume" && trigger != "priority" {
 		// claude-swap's last resort when it must move: a key has no limits,
 		// and costs per token; never for a consume-first or priority nudge.
@@ -482,11 +530,12 @@ func decide(now time.Time, s Auto, accts []Account, m memo) Decision {
 	}
 	to := out[0].a
 	why := map[string]string{
-		"at-limit":  "the account in use reached its limit",
-		"proactive": "the account in use passed its line",
-		"consume":   "its weekly window resets sooner",
-		"priority":  "it is a higher priority",
-		"failover":  "the account in use could not be read",
+		"at-limit":     "the account in use reached its limit",
+		"proactive":    "the account in use passed its line",
+		"consume":      "its weekly window resets sooner",
+		"priority":     "it is a higher priority",
+		"failover":     "the account in use could not be read",
+		"active-stale": "the account in use is rate limited, and this one was just read with room to spare",
 	}[trigger]
 	var next []Account
 	for _, r := range out[1:] {
@@ -534,7 +583,13 @@ func (b *Book) freshen(ctx context.Context, key string, now time.Time) error {
 	if err != nil || !l.expiresBy(now.Add(freshenAhead)) {
 		return err
 	}
-	fresh, err := b.renew(ctx, &b.added[i], blob, l, "", now)
+	// What Refresh passes read: a grant the login in use holds is Claude Code's.
+	// A login that can't be read may hold it, so nothing is posted then.
+	live, err := b.Live()
+	if err != nil && !errors.Is(err, ErrNotSignedIn) {
+		return err
+	}
+	fresh, err := b.renew(ctx, &b.added[i], blob, l, live.RefreshToken, now)
 	if err != nil {
 		return err
 	}
@@ -590,7 +645,7 @@ func (b *Book) SetAccountAuto(key string, off bool, line float64, priority int) 
 		return errNotAdded
 	}
 	if line != 0 {
-		line = clamp(line, 50, 99.9)
+		line = clamp(line, 40, 99.9)
 	}
 	a := &b.added[i]
 	a.AutoOff, a.Line, a.Priority = off, line, int(clamp(float64(priority), 0, 1000))
@@ -642,7 +697,7 @@ func (b *Book) autoSwitch(ctx context.Context, once, dry bool) (Decision, error)
 		// Nobody is signed in to Claude Code: nothing to move off.
 		b.unreadable = time.Time{}
 		return Decision{Why: "Waiting for a fresh reading of the account in use."}, nil
-	case usable(accts[i], now):
+	case usable(accts[i], now) && !blind(accts[i], b.settings(), now):
 		b.unreadable = time.Time{}
 	case accts[i].APIKey && !b.settings().Keys:
 		// With keys among its candidates, a key in use is a last resort:
@@ -676,10 +731,14 @@ func (b *Book) autoSwitch(ctx context.Context, once, dry bool) (Decision, error)
 			b.unreadable = now
 		}
 		b.unreadableKey, b.unreadableTick = accts[i].Key(), now
+		stale := blind(accts[i], b.settings(), now)
 		if wait := b.settings().failoverAfter() - now.Sub(b.unreadable); wait > 0 {
+			if stale {
+				return Decision{Why: fmt.Sprintf("The account in use is rate limited and can't be read; moving on in %s, to an account read lately with room to spare, if it stays so.", wait.Round(time.Minute))}, nil
+			}
 			return Decision{Why: fmt.Sprintf("The account in use can't be read; moving on in %s if it stays so.", wait.Round(time.Minute))}, nil
 		}
-		m.failover = true
+		m.failover, m.stale = !stale, stale
 	}
 	d := decide(now, b.settings(), accts, m)
 	if b.settings().DryRun && !once && d.To != "" {

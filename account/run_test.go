@@ -335,12 +335,14 @@ func TestRunCommandQuoting(t *testing.T) {
 	must(t, os.MkdirAll(folder, 0o700))
 	bin := filepath.Join(root, "bin")
 	must(t, os.Mkdir(bin, 0o700))
-	must(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nprintf '%s\\n%s' \"$PWD\" \"$CLAUDE_CONFIG_DIR$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN\"\n"), 0o755))
+	must(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nprintf '%s\\n%s' \"$PWD\" \"$CLAUDE_CONFIG_DIR$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$CLAUDE_SECURESTORAGE_CONFIG_DIR\"\n"), 0o755))
 	// claude is where FindClaude's fallbacks may have found it, not on PATH.
 	cmd := exec.Command("/bin/sh", "-c", RunCommand(filepath.Join(bin, "claude"), folder, profile))
 	// A key or token the user's shell exports would override the profile's
 	// login (cswap's AUTH_OVERRIDE_ENV_VARS): claude gets none.
-	cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin", "ANTHROPIC_API_KEY=leak", "CLAUDE_CODE_OAUTH_TOKEN=leak")
+	cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin", "ANTHROPIC_API_KEY=leak", "CLAUDE_CODE_OAUTH_TOKEN=leak",
+		// Claude Code exports it to its shells: set, claude would read another store's login (claude-swap's CREDENTIAL_STORE_ENV_VAR).
+		"CLAUDE_SECURESTORAGE_CONFIG_DIR=/leak")
 	out, err := cmd.Output()
 	must(t, err)
 	real, _ := filepath.EvalSymlinks(folder)
@@ -779,5 +781,34 @@ func TestSeedTheme(t *testing.T) {
 		if string(got.Theme) != c.want {
 			t.Errorf("%s: theme %s in %s, want %s", c.name, got.Theme, conf, c.want)
 		}
+	}
+}
+
+// ~/.claude.json names alice but Claude Code's login is bob's (another host
+// relabelled the config): bob is the account in use, alice is not
+// (claude-swap e0c5798).
+func TestRunGoesByTheLoginNotTheConfig(t *testing.T) {
+	r := newRunBook(t)
+	r.b.Refresh(ctx, true) // alice is added by following her login
+	must(t, r.v.Put(liveDefault, "me", withUUIDs(t, stored(t, login("bob-live", "bob-rt-live", t0.Add(time.Hour))), bob)))
+	must(t, r.b.Run(alice.Key(), "/work", both))
+	if want := [][2]string{{"/work", r.b.profile(alice.Key())}}; !slices.Equal(r.launched, want) {
+		t.Errorf("launched %q, want %q: alice is not the account in use", r.launched, want)
+	}
+	if err := r.b.Run(bob.Key(), "/work", both); !errors.Is(err, ErrRunInUse) {
+		t.Errorf("Run bob = %v, want ErrRunInUse: his login is the one in use", err)
+	}
+
+	r = newRunBook(t)
+	r.b.Refresh(ctx, true)
+	must(t, r.v.Put(liveDefault, "me", []byte(`{"claudeAiOauth":{"accessToken":"","refreshToken":"","accountUuid":"bob","organizationUuid":"org-b"}}`)))
+	if r.b.InUseSignedOut(alice.Key()) || !r.b.InUseSignedOut(bob.Key()) {
+		t.Error("InUseSignedOut: the signed-out login is bob's, not alice's")
+	}
+
+	// A login without ids is whose saved login holds its refresh token.
+	must(t, r.v.Put(liveDefault, "me", stored(t, login("bob-live", "bob-rt", t0.Add(time.Hour)))))
+	if k := r.b.loginKey(); k != bob.Key() {
+		t.Errorf("loginKey = %q, want bob's", k)
 	}
 }

@@ -22,15 +22,20 @@ const (
 )
 
 var (
-	errNotAPIKey = errors.New("That isn't a Console API key: one starts sk-ant- (and not sk-ant-oat, a setup-token).")
-	errKeyInUse  = errors.New("An API key is in use: it has no limits for auto-switch to go by.")
+	errNotAPIKey  = errors.New("That isn't a Console API key: one starts sk-ant- (and not sk-ant-oat, a setup-token).")
+	errSessionKey = errors.New("That is a claude.ai session key (sk-ant-sid), the browser's login cookie, and Claude Code can't sign in with it. Sign in with the browser instead, or run claude setup-token for a token to add.")
+	errKeyInUse   = errors.New("An API key is in use: it has no limits for auto-switch to go by.")
 )
 
 // IsAPIKey reports whether s is a Console API key rather than an OAuth
 // token, as claude-swap's looks_like_api_key.
 func IsAPIKey(s string) bool {
-	return strings.HasPrefix(s, "sk-ant-") && !strings.HasPrefix(s, "sk-ant-oat") && !strings.ContainsAny(s, " \t\r\n\"")
+	return strings.HasPrefix(s, "sk-ant-") && !isSessionKey(s) && !strings.HasPrefix(s, "sk-ant-oat") && !strings.ContainsAny(s, " \t\r\n\"")
 }
+
+// isSessionKey reports whether s is a claude.ai session key (claude-swap's
+// looks_like_session_key), which add-token refuses before anything else.
+func isSessionKey(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), "sk-ant-sid") }
 
 func isEmail(s string) bool { return strings.Contains(s, "@") && !strings.ContainsAny(s, " \t\r\n\"") }
 
@@ -52,6 +57,9 @@ func (b *Book) AddAPIKey(key, email string) (Account, error) {
 
 func (b *Book) addKeyLocked(key, email string) (Account, error) {
 	key = strings.TrimSpace(key)
+	if isSessionKey(key) {
+		return Account{}, errSessionKey
+	}
 	if !IsAPIKey(key) {
 		return Account{}, errNotAPIKey
 	}

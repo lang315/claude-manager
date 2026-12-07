@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -130,8 +132,16 @@ func (a *API) Profile(ctx context.Context, token string) (Profile, error) {
 		Tier: o.Tier, OrgType: o.OrgType, Status: o.Status, PlanName: o.PlanName}, nil
 }
 
-// renewTimeout is claude-swap's refresh timeout.
-const renewTimeout = 10 * time.Second
+// renewTimeout is what Claude Code gives its own refresh request (claude-swap's
+// 30 s): a grant is single-use, so giving up on a slow reply loses the successor.
+const renewTimeout = 30 * time.Second
+
+// noVerdict is a failed renewal whose request went out and was never
+// answered with a verdict on the grant (a timeout, a reset, a 5xx): the
+// refresh token it sent may be spent.
+type noVerdict struct{ error }
+
+func (e *noVerdict) Unwrap() error { return e.error }
 
 // Renew asks for fresh tokens for l, as Claude Code renews its own login,
 // and returns l with them. An answer without a refresh token keeps l's.
@@ -156,8 +166,21 @@ func (a *API) Renew(ctx context.Context, l Login, now time.Time) (Login, error) 
 	if c.Timeout != 0 && c.Timeout < renewTimeout {
 		c.Timeout = renewTimeout
 	}
-	body, err := a.do(&c, req, tokenRefusal)
+	// Whether the request left decides what a failure means: a refused
+	// connection spent nothing, a timeout or reset after the write may have.
+	var wrote atomic.Bool // the trace may run on the transport's goroutine
+	var verdictless bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		WroteRequest: func(i httptrace.WroteRequestInfo) { wrote.Store(i.Err == nil) },
+	}))
+	body, err := a.do(&c, req, func(status int, body []byte) error {
+		verdictless = status >= 500 // a gateway can report an error for a request the origin acted on
+		return tokenRefusal(status, body)
+	})
 	if err != nil {
+		if verdictless || wrote.Load() && errors.Is(err, ErrUnreachable) {
+			err = &noVerdict{err}
+		}
 		return l, err
 	}
 	var r struct {
@@ -170,7 +193,7 @@ func (a *API) Renew(ctx context.Context, l Login, now time.Time) (Login, error) 
 		Organization     json.RawMessage `json:"organization"`
 	}
 	if json.Unmarshal(body, &r) != nil || r.AccessToken == "" || r.ExpiresIn <= 0 {
-		return l, errors.New("Anthropic's token answer was malformed.")
+		return l, &noVerdict{errors.New("Anthropic's token answer was malformed.")} // sent and answered, with no successor to keep
 	}
 	l.AccessToken = r.AccessToken
 	if r.RefreshToken != "" {
