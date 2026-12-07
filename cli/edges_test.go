@@ -75,6 +75,11 @@ func TestListTagsAndWarnings(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(a.b.Dir, "accounts.json"), []byte(`{"accounts":[`+
 		`{"accountUuid":"bob","orgUuid":"org","email":"bob@example.com","alias":"dev","slot":1,"oauthAccount":{"accountUuid":"bob","organizationUuid":"org"}},`+
 		`{"accountUuid":"carol","orgUuid":"org","email":"carol@example.com","orgName":"Acme","plan":"team","slot":2}]}`), 0o600))
+	// ui.orgTag auto hides the tag where no email is shared.
+	if _, out, _ := a.run(t, "", "list"); strings.Contains(out, "[personal]") || strings.Contains(out, "[Acme]") || !strings.Contains(out, "bob@example.com (dev)\n") {
+		t.Errorf("auto: tags %q", out)
+	}
+	a.run(t, "", "config", "set", "ui.orgTag", "on")
 	_, out, _ := a.run(t, "", "list")
 	if !strings.Contains(out, "bob@example.com (dev) [personal]") || !strings.Contains(out, "carol@example.com [Acme]") {
 		t.Errorf("tags %q", out)
@@ -155,8 +160,8 @@ func TestListRows(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
-	if !strings.Contains(listHead(a), "(disabled)") {
-		t.Errorf("head %q", listHead(a))
+	if !strings.Contains(listHead(a, true), "(disabled)") {
+		t.Errorf("head %q", listHead(a, true))
 	}
 }
 
@@ -324,5 +329,161 @@ func TestPurgeNoNoticeAndHoldNonNegative(t *testing.T) {
 		if code, _, errs := a.run(t, "", "import-usage", path, "--hold", h); code != failed || !strings.Contains(errs, "--hold") {
 			t.Errorf("--hold %s: %d %q", h, code, errs)
 		}
+	}
+}
+
+// claude-swap 9bc83a5: a window past its reset has no figure, no pace or
+// at-limit marker and no countdown, only "reset <clock>" in the clock column.
+func TestListRowsPassedWindow(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.Local)
+	a := account.Account{Email: "a@x", Added: true, ReadAt: now,
+		Limits: []account.Limit{
+			{Kind: "session", Percent: 100, ResetsAt: now.Add(-time.Hour)},
+			{Kind: "weekly_all", Percent: 22, ResetsAt: now.Add(26 * time.Hour)},
+			{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: now.Add(-2 * time.Hour)},
+		}}
+	rows := listRows(a, now)
+	if len(rows) != 3 {
+		t.Fatalf("rows %q", rows)
+	}
+	for _, r := range []string{rows[0], rows[2]} {
+		if strings.Contains(r, "%") || strings.Contains(r, "(!)") || strings.Contains(r, " in ") || !strings.Contains(r, "?") || !strings.Contains(r, "reset ") {
+			t.Errorf("passed row %q", r)
+		}
+	}
+	if !strings.Contains(rows[0], "reset  11:00") || !strings.Contains(rows[1], "22%") || !strings.Contains(rows[1], "resets Oct 27 14:00") {
+		t.Errorf("rows %q", rows)
+	}
+	if strings.Index(rows[0], "11:00") != strings.Index(rows[1], "Oct 27 14:00") {
+		t.Errorf("clocks not in one column:\n%s\n%s", rows[0], rows[1])
+	}
+}
+
+// A reading whose latest ask failed is headed by its age and the failure,
+// with its rows under it; one that only waits for its next poll is not.
+func TestListRowsHeadsAFailedReading(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.Local)
+	l := []account.Limit{{Kind: "session", Percent: 19, ResetsAt: now.Add(-43 * time.Hour)}, {Kind: "weekly_all", Percent: 22, ResetsAt: now.Add(3 * 24 * time.Hour)}}
+	a := account.Account{Email: "a@x", Added: true, ReadAt: now.Add(-45 * time.Hour), Limits: l, Err: "Rate limited by Anthropic."}
+	rows := listRows(a, now)
+	if len(rows) != 3 || rows[0] != "last read 1d 21h ago (Rate limited by Anthropic)" || !strings.Contains(rows[1], "?") || !strings.Contains(rows[2], "22%") {
+		t.Errorf("rows %q", rows)
+	}
+	// Still trusted (an hour old), but a failure a person should be told of at once.
+	a.ReadAt, a.WaitUntil = now.Add(-90*time.Minute), now.Add(time.Hour)
+	if rows := listRows(a, now); rows[0] != "last read 1h 30m ago (Rate limited by Anthropic)" {
+		t.Errorf("trusted: %q", rows)
+	}
+	// Too old to decide on and no failure: headed by its age alone.
+	a.Err, a.ReadAt = "", now.Add(-3*time.Hour)
+	if rows := listRows(a, now); rows[0] != "last read 3h 0m ago" || len(rows) != 3 {
+		t.Errorf("old: %q", rows)
+	}
+	// A reading only waiting for its poll keeps its age line at the end.
+	a.ReadAt = now.Add(-8 * time.Minute)
+	a.HeldUntil = now.Add(time.Hour)
+	if rows := listRows(a, now); strings.HasPrefix(rows[0], "last read") || rows[len(rows)-1] != "read 8m ago" {
+		t.Errorf("waiting: %q", rows)
+	}
+	// A dead login keeps its "last seen" line and no rows.
+	a.Err, a.ReadAt, a.HeldUntil = account.ErrInvalidGrant.Error(), now.Add(-2*time.Hour), time.Time{}
+	if rows := listRows(a, now); !strings.HasPrefix(rows[0], "last seen 22% used") || len(rows) != 2 {
+		t.Errorf("dead: %q", rows)
+	}
+}
+
+// claude-swap 9f2cfd9: list --usable-first puts accounts usable now first,
+// then those at a limit by when they free up, and says "usable in 3h 0m";
+// list --json gains usableAt for such accounts, with or without the flag.
+func TestListUsableFirst(t *testing.T) {
+	a := newApp(t)
+	a.usage["bob"] = 100 // slot 1, spent until 15:00; alice, in use, has room
+	if _, out, _ := a.run(t, "", "list"); strings.Index(out, "bob@") > strings.Index(out, "alice@") || strings.Contains(out, "usable in") {
+		t.Errorf("plain list moved or noted accounts:\n%s", out)
+	}
+	code, out, errs := a.run(t, "", "list", "--usable-first")
+	if code != ok || strings.Index(out, "alice@") > strings.Index(out, "bob@") || strings.Count(out, "usable in 3h 0m") != 1 ||
+		!strings.Contains(out[strings.Index(out, "bob@"):], "usable in 3h 0m") {
+		t.Errorf("--usable-first: %d\n%s%s", code, out, errs)
+	}
+	for _, c := range []struct {
+		args        []string
+		first, last string // the order, and which of the two says usableAt
+	}{
+		{[]string{"list", "--json"}, "bob@example.com", "bob@example.com"},
+		{[]string{"list", "--json", "--usable-first"}, "alice@example.com", "bob@example.com"},
+	} {
+		_, out, _ := a.run(t, "", c.args...)
+		var doc struct {
+			Accounts []struct {
+				Email    string `json:"email"`
+				UsableAt string `json:"usableAt"`
+			} `json:"accounts"`
+		}
+		must(t, json.Unmarshal([]byte(out), &doc))
+		for _, x := range doc.Accounts {
+			if want := map[bool]string{true: "2026-10-26T15:00:00Z"}[x.Email == c.last]; x.UsableAt != want {
+				t.Errorf("%v: %s usableAt %q, want %q", c.args, x.Email, x.UsableAt, want)
+			}
+		}
+		if doc.Accounts[0].Email != c.first {
+			t.Errorf("%v: first is %s", c.args, doc.Accounts[0].Email)
+		}
+	}
+	if code, _, errs := a.run(t, "", "status", "--usable-first"); code != failed || !strings.Contains(errs, "--usable-first") {
+		t.Errorf("status --usable-first: %d %q", code, errs)
+	}
+}
+
+// Unknown ones last: a reading too old to decide on is unknown, not usable.
+func TestUsableFirstOrder(t *testing.T) {
+	now := t0
+	at := func(d time.Duration) []account.Limit {
+		return []account.Limit{{Kind: "session", Percent: 100, ResetsAt: now.Add(d)}}
+	}
+	ok := []account.Limit{{Kind: "session", Percent: 10}}
+	mk := func(email string, l []account.Limit, read time.Duration) account.Account {
+		return account.Account{Email: email, Limits: l, ReadAt: now.Add(-read)}
+	}
+	accts := []account.Account{
+		mk("unknown@x", nil, 0), mk("later@x", at(5*time.Hour), 0), mk("stale@x", ok, 3*time.Hour),
+		mk("noend@x", []account.Limit{{Kind: "session", Percent: 100}}, 0), mk("soon@x", at(time.Hour), 0), mk("usable@x", ok, 0), mk("usable2@x", ok, 0),
+	}
+	sortUsableFirst(accts, account.Auto{}, now)
+	var got []string
+	for _, a := range accts {
+		got = append(got, a.Email)
+	}
+	if want := "usable@x usable2@x soon@x later@x noend@x unknown@x stale@x"; strings.Join(got, " ") != want {
+		t.Errorf("order %v", got)
+	}
+}
+
+// claude-swap b2dd874: under auto the [org] tag shows only on accounts whose
+// email another account shares, in list and status; off hides it there too,
+// on shows it always. list --json is unchanged.
+func TestOrgTagModes(t *testing.T) {
+	a := newApp(t)
+	must(t, a.v.Put(account.ParkService, "bob/org2", login("bob")))
+	must(t, os.WriteFile(filepath.Join(a.b.Dir, "accounts.json"), []byte(`{"accounts":[`+
+		`{"accountUuid":"bob","orgUuid":"org","email":"bob@example.com","slot":1,"oauthAccount":{"accountUuid":"bob","organizationUuid":"org"}},`+
+		`{"accountUuid":"bob","orgUuid":"org2","email":"bob@example.com","orgName":"Acme","plan":"team","slot":2},`+
+		`{"accountUuid":"carol","orgUuid":"org","email":"carol@example.com","slot":3}]}`), 0o600))
+	for _, c := range []struct {
+		mode string // "" is unset
+		want [3]bool
+	}{{"", [3]bool{true, true, false}}, {"auto", [3]bool{true, true, false}}, {"on", [3]bool{true, true, true}}, {"off", [3]bool{}}} {
+		mode, want := c.mode, c.want
+		a.run(t, "", "config", "set", "ui.orgTag", mode)
+		_, out, _ := a.run(t, "", "list")
+		for i, line := range []string{"bob@example.com [personal]", "bob@example.com [Acme]", "carol@example.com [personal]"} {
+			if strings.Contains(out, line) != want[i] {
+				t.Errorf("%q: %q shown=%v in\n%s", mode, line, !want[i], out)
+			}
+		}
+	}
+	_, out, _ := a.run(t, "", "list", "--json")
+	if !strings.Contains(out, `"organizationName":"Acme"`) || !strings.Contains(out, `"isOrganization"`) {
+		t.Errorf("json %s", out)
 	}
 }

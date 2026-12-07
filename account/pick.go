@@ -151,6 +151,71 @@ func Fullest(a Account) (float64, bool) {
 	return p, ok
 }
 
+// What an account's readings say of whether it can serve requests.
+const (
+	Usable  = "usable"
+	Blocked = "blocked"
+	Unknown = "unknown"
+)
+
+// Availability is claude-swap's oauth.Availability: Blocked has At, when it
+// can serve requests again (zero where a full window has no reset).
+type Availability struct {
+	State string
+	At    time.Time
+}
+
+// FreesUp is claude-swap's account_availability, over the windows
+// auto-switch weighs (5-hour, 7-day, and s.Model's): a window at 100%
+// blocks until its reset and the last such reset frees the account; a full
+// window already past its reset blocks nothing, and a header probe's
+// refusal that has ended only says when to ask again. Unknown where no
+// window is left to judge. It reads a's limits as they are: a caller that
+// must decide on them checks Usable first.
+func FreesUp(a Account, s Auto, now time.Time) Availability {
+	var seen, blocked, endUnknown bool
+	var last time.Time
+	for _, l := range a.Limits {
+		switch l.Kind {
+		case "session", "five_hour", "weekly_all", "seven_day":
+		case "weekly_scoped":
+			if !s.counts(l.Scope) {
+				continue
+			}
+		default:
+			continue
+		}
+		if l.Refused && !l.ResetsAt.IsZero() && !l.ResetsAt.After(now) {
+			continue
+		}
+		seen = true
+		switch {
+		case l.Percent < 100:
+		case l.ResetsAt.IsZero():
+			blocked, endUnknown = true, true
+		case l.ResetsAt.After(now):
+			blocked = true
+			last = maxTime(last, l.ResetsAt)
+		}
+	}
+	switch {
+	case !seen:
+		return Availability{State: Unknown}
+	case !blocked:
+		return Availability{State: Usable}
+	case endUnknown:
+		return Availability{State: Blocked}
+	}
+	return Availability{Blocked, last}
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
 // Candidate is one account in claude-swap's TUI "next best" list: its
 // quota left before the fullest window, or Known false when it has no
 // reading to go by.

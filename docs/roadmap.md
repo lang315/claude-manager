@@ -100,7 +100,7 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 `import`, `import-usage`, `list`, `menubar`, `purge`, `remove`, `status`,
 `tui`, `update`/`upgrade`, `watch`, and the verbs `switch`, `auto`, `run`,
 `map`, `alias`, `move`, `swap`, `threshold`, `priority`, `config`,
-`unclaimed`), its flags, and the settings of `settings.py`.
+`unclaimed`, `login`, `rc`/`remote-control`), its flags, and the settings of `settings.py`.
 
 | Feature | Here |
 |---|---|
@@ -161,6 +161,13 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 | README "How it works": a target's token freshened before a switch | 23: a target whose saved login lapses within 10 minutes is renewed before the switch; a refused one is quarantined and not switched to |
 | README "How it works": plan refreshed every six hours | Covered: the plan comes with each login (its `subscriptionType`) |
 | README "JSON output" | 9: `list`, `status`, `switch` take `--json` (cswap's schema 1); `auto --once --json` prints one event |
+| A window past its reset shows `?` and its reset clock; a reading that failed to refresh is headed "last read X ago (why)" | `list`, `status`, the menu bar title, rows and tooltip, the icon (an empty bar) and the Limits page (`Limit.Passed`); `--json` is unchanged, as cswap's |
+| `list --usable-first`, `usableAt` in `list --json` | `claude-manager list --usable-first`: usable now first, then those at a limit by when they free up (header "usable in 40m"), then unknown; `account.FreesUp` also times the auto loop's wait for a recovery |
+| `rc` / `remote-control [NUM|EMAIL] [NAME]` | `claude-manager rc`: `run` with `remote-control` before the arguments for claude; NAME or `-n`, `-c` (`--continue`), `-w` (`--spawn worktree`), other options forwarded as typed |
+| `ui.orgTag` (auto/on/off) | `claude-manager config set ui.orgTag`: the `[org]` tag in `list` and `status` shows only where another account shares the email (auto, the default), always (on) or never (off); `--json`, the ambiguity chooser and the Limits page are unchanged (`map` and the app print no tag) |
+| `usage.requestLog` (opt-in) | `claude-manager config set usage.requestLog true`: one line in `claude-manager.log` per usage request: outcome, a 12-hex hash of the token, the slot, `request-id` and `cf-ray`, and `retry-after` on a 429; no email, never the token |
+| `usage.fableProbe` (opt-in, with `usage.headerProbe`) | "Also read Fable usage" in Add Token, `claude-manager config set usage.fableProbe true`: the 1-token Fable request that reads Fable's weekly window is its own opt-in, as it spends Fable quota. A window read as spent (rejected, 100%) is not asked about again until its reset (`ProbeAfter`, kept in the reading, in `list --json` as `probeAfter` and taken by `import-usage`): the server's Retry-After, else the reset, else an hour, never more than a week. A refusal counts for Fable only if its representative claim is absent or `seven_day_overage_included`; no Fable request follows a rejected main probe. `config set` says when the header probe is off |
+| `login [NUM|EMAIL] [--email --sso --browser --alias]` | `claude-manager login`: the Add Account sign-in from the command line (`account.Book.SignInWith`): a healthy stored login is kept unless the account was named or it is dead; a named account is checked against the one it held when the command started; the account that comes back must match the named one and `--email`; the account in use that is not added is left to `add`; a signed-in account in use has its live login rewritten. Each sign-in has its own folder, so claude-swap's "leftover that can't be cleared" check (54c19ef) and its account-id check (a0bc8b8; accounts here are keyed by id and organization) don't arise. The app's Add Account is unchanged: it replaces |
 | README "Tips", "Data locations", "Uninstall" | 10: `docs/accounts.md`, for this app |
 
 ## v3 — editing configuration

@@ -48,6 +48,81 @@ func (c *cmd) add(ctx context.Context, slot int, alias string, yes bool) error {
 	return nil
 }
 
+// login is cswap login: a sign-in through Claude Code in a scratch profile,
+// stored without touching the login Claude Code uses. Where it belongs is
+// account.SignInOptions' Rules: a healthy stored login is kept unless the
+// account was named, the account that comes back must be the one named or
+// at --email, and what isn't stored says so.
+func (c *cmd) login(ctx context.Context, rest []string, email string, sso, browser bool, alias string) error {
+	o := account.SignInOptions{Rules: true, Email: email, SSO: sso, NoBrowser: !browser, Alias: alias}
+	wanted := "the account to add"
+	if len(rest) > 0 {
+		accts, _ := c.b.Blocks()
+		a, err := c.pickOne(slices.DeleteFunc(accts, func(a account.Account) bool { return !a.Added }), rest[0], "sign in")
+		if err != nil {
+			return err
+		}
+		o.Target, wanted = &a, a.Email
+	}
+	evs := make(chan account.Event, 8) // Link, AsksCode and Done: the handler never blocks
+	s, err := c.b.SignInWith(ctx, o, func(e account.Event) { evs <- e })
+	if err != nil {
+		return err
+	}
+	if !browser {
+		fmt.Fprintf(c.out, "Open the link below in a browser window where you can sign in as %s, then paste the code it shows here.\n", wanted)
+		fmt.Fprintln(c.out, "A window already signed in to claude.ai uses that account without asking. Use a private window for a different one.")
+	}
+	for e := range evs {
+		switch {
+		case e.Link != "":
+			fmt.Fprintln(c.out, e.Link)
+		case e.AsksCode: // never waited on: the end of the sign-in doesn't need a line typed
+			go func() {
+				line, err := c.reader().ReadString('\n')
+				if err != nil && strings.TrimSpace(line) == "" {
+					s.Cancel() // no code to give
+					return
+				}
+				_ = s.Code(line)
+			}()
+		case e.Done:
+			return c.loginDone(e)
+		}
+	}
+	return nil
+}
+
+func (c *cmd) loginDone(e account.Event) error {
+	if errors.Is(e.Err, account.ErrCanceled) {
+		fmt.Fprintln(c.out, "Sign-in cancelled. Nothing was changed.")
+		return nil
+	}
+	if e.Err != nil {
+		return e.Err
+	}
+	accts, _ := c.b.Blocks()
+	a := e.Account
+	if i := slices.IndexFunc(accts, func(x account.Account) bool { return x.Key() == a.Key() && x.Added }); i >= 0 {
+		a.Slot = accts[i].Slot
+	}
+	who := a.Email + " [" + tag(a) + "]"
+	switch e.Outcome {
+	case account.LoginUnmanaged:
+		fmt.Fprintf(c.out, "%s is the account Claude Code is signed in as now. Nothing was changed. Save it with: claude-manager add\n%s\n", who, account.OtherAccountHint)
+	case account.LoginKept:
+		fmt.Fprintf(c.out, "Already saved as Account %d (%s). Its stored login was left as it is.\n%s\nTo sign Account %d in again: claude-manager login %d\n", a.Slot, who, account.OtherAccountHint, a.Slot, a.Slot)
+	case account.LoginAdded:
+		fmt.Fprintf(c.out, "Added Account %d: %s\nTo use this account: claude-manager switch %d\n", a.Slot, who, a.Slot)
+	default:
+		fmt.Fprintf(c.out, "Updated credentials for Account %d (%s).\n", a.Slot, who)
+		if e.Live {
+			fmt.Fprintln(c.out, "Claude Code now uses the new login.")
+		}
+	}
+	return nil
+}
+
 // tune is cswap disable, enable, threshold and priority: one account's
 // part in auto-switch, or, with no account, every account's.
 func (c *cmd) tune(verb string, rest []string, unset bool) error {
@@ -127,7 +202,7 @@ func (c *cmd) autoLoop(ctx context.Context, dry, asJSON bool) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-after(nextDelay(s.Every(), code == blocked, c.held && code == nothing, accts, c.b.Now(), jitter())):
+		case <-after(nextDelay(s.Every(), code == blocked, c.held && code == nothing, accts, s, c.b.Now(), jitter())):
 		}
 	}
 	return nil
@@ -138,8 +213,9 @@ func (c *cmd) autoLoop(ctx context.Context, dry, asJSON bool) error {
 // account is spent, until the earliest recovery and a minute (at least the
 // interval, at most 10 minutes), 5 minutes when none is known. An idle hold
 // crawls at 5 minutes (at least the interval); a normal wait is shortened to
-// the account in use's next poll, as _respect_poll_plan.
-func nextDelay(interval time.Duration, blocked, held bool, accts []account.Account, now time.Time, rnd float64) time.Duration {
+// the account in use's next poll, as _respect_poll_plan. An account's recovery
+// is account.FreesUp's, over the windows auto-switch weighs.
+func nextDelay(interval time.Duration, blocked, held bool, accts []account.Account, s account.Auto, now time.Time, rnd float64) time.Duration {
 	if held { // _next_delay: NO_ACTION in an idle hold crawls
 		return max(interval, 5*time.Minute)
 	}
@@ -157,19 +233,15 @@ func nextDelay(interval time.Duration, blocked, held bool, accts []account.Accou
 	}
 	var earliest time.Time
 	for _, a := range accts {
-		var usable time.Time // when it is usable again: the latest reset of its spent windows
-		for _, l := range a.Limits {
-			if l.Percent >= 100 && l.ResetsAt.After(usable) {
-				usable = l.ResetsAt
-			}
-		}
-		spent := slices.ContainsFunc(a.Limits, func(l account.Limit) bool { return l.Percent >= 100 })
+		av := account.FreesUp(a, s, now) // when it is usable again: the latest reset of its spent windows
 		switch {
-		case !spent:
-		case !usable.After(now): // its recovery can't be proven: don't oversleep
-			return max(interval, 5*time.Minute)
-		case earliest.IsZero() || usable.Before(earliest):
-			earliest = usable
+		case av.State == account.Blocked && !av.At.IsZero():
+			if earliest.IsZero() || av.At.Before(earliest) {
+				earliest = av.At
+			}
+		case av.State == account.Blocked, // no reset to go by
+			slices.ContainsFunc(a.Limits, func(l account.Limit) bool { return l.Percent >= 100 && l.Passed(now) }):
+			return max(interval, 5*time.Minute) // its recovery can't be proven: don't oversleep
 		}
 	}
 	if earliest.IsZero() {

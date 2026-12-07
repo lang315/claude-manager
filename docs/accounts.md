@@ -75,7 +75,8 @@ taken); `swap <a> <b>` exchanges two.
 `autoswitch.threshold`, `weeklyThreshold`, `intervalSeconds`,
 `cooldownSeconds`, `hysteresisPct`, `strategy`, `includeApiKeyAccounts`,
 `unhealthyTicks`, `model`, `enabled`; `ui.theme` (auto, light, dark; also in
-the menu bar); `run.shareHistory`; `updates.check`; `usage.headerProbe`.
+the menu bar); `run.shareHistory`; `updates.check`; `usage.headerProbe`; `usage.fableProbe` (with it, also reads Fable's
+weekly limit); `usage.requestLog`; `ui.orgTag`.
 
 ## Uninstall
 

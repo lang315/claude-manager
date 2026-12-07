@@ -220,7 +220,7 @@ func TestTrayTitleModes(t *testing.T) {
 	b := account.Account{Email: "alice@example.com", Limits: []account.Limit{{Kind: "session", Percent: 62}, {Kind: "weekly_all", Percent: 40},
 		{Kind: "weekly_scoped", Scope: "Fable", Percent: 91}}}
 	for mode, want := range map[string]string{"": "62%", "both": "alice · 62% · 40%", "5h": "alice · 62%", "7d": "alice · 40%", "off": "alice"} {
-		if got := trayTitle(b, account.Prefs{TrayTitle: mode}); got != want {
+		if got := trayTitle(b, account.Prefs{TrayTitle: mode}, time.Time{}); got != want {
 			t.Errorf("%q: %q, want %q", mode, got, want)
 		}
 	}
@@ -244,7 +244,7 @@ func TestTrayTitleModes(t *testing.T) {
 		{"compact, nothing read", account.Prefs{}, account.Account{Email: "a@x"}, ""},
 		{"no email, no alias", account.Prefs{TrayTitle: "both"}, account.Account{Limits: b.Limits[:1]}, "62%"},
 	} {
-		if got := trayTitle(c.b, c.p); got != c.want {
+		if got := trayTitle(c.b, c.p, time.Time{}); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -439,11 +439,11 @@ func TestTrayIconAndTip(t *testing.T) {
 // A window not read is left out of the tooltip, not shown as 0%.
 func TestTrayTipLeavesOutAWindowNotRead(t *testing.T) {
 	b := account.Account{Email: "alice@example.com", Limits: []account.Limit{{Kind: "session", Percent: 62}}}
-	if got := trayTip(b); got != "alice · 5h 62%" {
+	if got := trayTip(b, time.Time{}); got != "alice · 5h 62%" {
 		t.Errorf("tip %q", got)
 	}
 	b.Limits = []account.Limit{{Kind: "weekly_all", Percent: 40}}
-	if got := trayTip(b); got != "alice · 7d 40%" {
+	if got := trayTip(b, time.Time{}); got != "alice · 7d 40%" {
 		t.Errorf("tip %q", got)
 	}
 }
@@ -607,5 +607,30 @@ func TestKeepAwakeFitsAShortWindow(t *testing.T) {
 	r, ok := l.tt.Find("Keep Mac awake")
 	if !ok || r.Y+r.H > 160 {
 		t.Errorf("checkbox at %+v, below a 160px window", r)
+	}
+}
+
+// claude-swap 9bc83a5: a window past its reset has no figure in the title,
+// the menu, the tooltip or the icon; "?" keeps the others in place.
+func TestTrayPassedWindow(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	b := account.Account{Email: "alice@example.com", ReadAt: now, Limits: []account.Limit{
+		{Kind: "session", Percent: 100, ResetsAt: now.Add(-time.Hour)},
+		{Kind: "weekly_all", Percent: 40, ResetsAt: now.Add(48 * time.Hour)},
+		{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: now.Add(-time.Minute)}}}
+	if got := trayTitle(b, account.Prefs{TrayTitle: "both", TrayScoped: true}, now); got != "alice · ? · 40% · Fable ?" {
+		t.Errorf("title %q", got)
+	}
+	if got := trayTitle(b, account.Prefs{}, now); got != "40%" {
+		t.Errorf("compact %q", got)
+	}
+	if got := windows(b, now); got != "5h ? · 7d 40% (2d 0h) · Fable ?" {
+		t.Errorf("windows %q", got)
+	}
+	if got := trayTip(b, now); got != "alice · 5h ? · 7d 40%" {
+		t.Errorf("tip %q", got)
+	}
+	if five, seven := shares(b, now); five != 0 || seven != 40 {
+		t.Errorf("shares %v %v", five, seven)
 	}
 }

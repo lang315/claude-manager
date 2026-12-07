@@ -6,6 +6,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,7 +37,7 @@ const (
 
 // Commands are the commands Run knows; main opens the app for anything
 // else.
-var Commands = []string{"list", "status", "switch", "auto", "add-token", "remove", "purge", "export", "import", "import-usage", "run", "alias", "map", "unmap", "move", "swap", "unclaimed", "add", "disable", "enable", "threshold", "priority", "menubar", "history", "config", "upgrade", "version", "--version", "help", "-h", "--help"}
+var Commands = []string{"list", "status", "switch", "auto", "add-token", "remove", "purge", "export", "import", "import-usage", "run", "login", "rc", "remote-control", "alias", "map", "unmap", "move", "swap", "unclaimed", "add", "disable", "enable", "threshold", "priority", "menubar", "history", "config", "upgrade", "version", "--version", "help", "-h", "--help"}
 
 // verbAliases are cswap's other names for commands.
 var verbAliases = map[string]string{"ls": "list", "rm": "remove", "update": "upgrade"}
@@ -60,13 +61,21 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 		fmt.Fprintln(errs, usage)
 		return failed
 	}
+	if args[0] == "rc" || args[0] == "remote-control" {
+		runArgs, err := remoteControl(args[1:])
+		if err != nil {
+			fmt.Fprintln(errs, err)
+			return failed
+		}
+		args = append([]string{"run"}, runArgs...)
+	}
 	c := &cmd{b: b, in: in, out: out, errs: errs}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(errs)
 	jsonOut := fs.Bool("json", false, "print JSON")
 	dry := fs.Bool("dry-run", false, "auto: say what it would do, switch nothing")
 	once := fs.Bool("once", false, "auto: one check")
-	email := fs.String("email", "", "add-token: the account's label")
+	email := fs.String("email", "", "add-token: the account's label; login: the address to sign in as")
 	full := fs.Bool("full", false, "export: a full backup for this Mac")
 	hold := fs.Int("hold", -1, "import: don't read the accounts read on the other Mac for this many seconds (0 lifts a hold)")
 	yes := fs.Bool("yes", false, "purge: really remove every account")
@@ -76,7 +85,9 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 	debug := fs.Bool("debug", false, "print each request made to Anthropic (never a token)")
 	purgeID := fs.String("purge", "", "unclaimed: delete the kept login with this id")
 	slot := fs.Int("slot", 0, "add: the slot to put the account in")
-	aliasFlag := fs.String("alias", "", "add: an alias for the account")
+	aliasFlag := fs.String("alias", "", "add, login: an alias for the account")
+	sso := fs.Bool("sso", false, "login: ask Claude Code for an SSO sign-in")
+	browser := fs.Bool("browser", false, "login: let Claude Code open the link in the default browser, which signs in the account it already holds")
 	strategy := fs.String("strategy", "", "switch: rotate, best or next-available; auto: a strategy for this run")
 	threshold := fs.Float64("threshold", 0, "auto: the five-hour line for this run")
 	weeklyThreshold := fs.Float64("weekly-threshold", 0, "auto: the weekly line for this run")
@@ -85,6 +96,7 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 	cooldown := fs.Float64("cooldown", -1, "auto: least seconds between proactive switches for this run")
 	keys := fs.Bool("include-api-key-accounts", false, "auto: fall back on an API key account")
 	tokenStatus := fs.Bool("token-status", false, "list: where each login is and when it lapses")
+	usableFirst := fs.Bool("usable-first", false, "list: usable accounts first, then those at a limit by when they free up")
 	requireSession := fs.Bool("require-session", false, "run: refuse rather than open Claude Code as the account in use")
 	exportAccount := fs.String("account", "", "export: only this account")
 	force := fs.Bool("force", false, "import: replace saved logins even when not older; switch: put the saved login in use even for the account in use")
@@ -101,6 +113,16 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 	fs.Visit(func(f *flag.Flag) { holdSet = holdSet || f.Name == "hold" })
 	if holdSet && *hold < 0 { // -1 is "not given": cswap refuses any negative
 		fmt.Fprintln(errs, "--hold must be a non-negative number of seconds")
+		return failed
+	}
+	for flag, set := range map[string]bool{"sso": *sso, "browser": *browser} {
+		if set && args[0] != "login" {
+			fmt.Fprintf(errs, "--%s can only be used with login\n", flag)
+			return failed
+		}
+	}
+	if *usableFirst && args[0] != "list" {
+		fmt.Fprintln(errs, "--usable-first can only be used with list")
 		return failed
 	}
 	rest := fs.Args()
@@ -163,7 +185,9 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 			}
 			break
 		}
-		err = c.list(ctx, *jsonOut)
+		err = c.list(ctx, *jsonOut, *usableFirst)
+	case "login":
+		err = c.login(ctx, rest, *email, *sso, *browser, *aliasFlag)
 	case "add":
 		err = c.add(ctx, *slot, *aliasFlag, *yes)
 	case "disable", "enable", "threshold", "priority":
@@ -314,6 +338,9 @@ const usage = `claude-manager <command> [flags]
   unclaimed [--purge ID]           logins in use kept as nobody's when switched off
   move <from> <to> | swap <a> <b>  renumber accounts (move swaps when <to> is taken)
   add [--slot N] [--alias A]       add the account Claude Code is signed in to
+  login [<account>] [--email E] [--sso] [--browser] [--alias A]
+                                   sign in to another account through Claude Code and add it,
+                                   or sign an added one in again; Claude Code's own login stays
   disable | enable <account>       hold an account out of auto-switch, or put it back
   threshold [<account> <pct> | <account> --unset]   an account's own line, or list them
   priority [<account> <tier> | <account> --unset]   an account's tier, or list them
@@ -322,7 +349,9 @@ const usage = `claude-manager <command> [flags]
   auto [--once] [--threshold P] [--weekly-threshold P] [--model M] [--strategy S]
        [--interval S] [--cooldown S] [--include-api-key-accounts]  without --once: every interval until stopped
   list --token-status              where each login is and when it lapses
+  list --usable-first              usable accounts first, then those at a limit by when they free up
   run <account> [folder] -- <claude args>
+  rc [<account>] [name] [-n NAME] [-c] [-w]   Remote Control as an account: run with remote-control first
   export - | import -              to stdout, from stdin
   menubar [--install-service | --uninstall-service | --service-status | --auto-switch | --no-auto-switch]
   tui | watch | menubar [--foreground]   open the app
@@ -353,6 +382,67 @@ func reorder(args []string) []string {
 		}
 	}
 	return append(append(flags, "--"), rest...) // its own end of flags, so a -- for claude stays
+}
+
+// remoteControl is claude-swap's rc: the arguments of the run that puts
+// remote-control before what goes to claude. NAME (or -n), -c and -w stand
+// for claude's --name, --continue and --spawn worktree; run's own flags stay
+// run's; any other option is claude's, as typed, with what follows it, so
+// the account and the name come first.
+func remoteControl(args []string) ([]string, error) {
+	tail := []string(nil)
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, tail = args[:i], args[i+1:]
+	}
+	var runFlags, rest []string
+	var name *string
+	var cont, worktree bool
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-n" || a == "--name":
+			if i+1 == len(args) {
+				return nil, fmt.Errorf("%s takes a name", a)
+			}
+			name, i = &args[i+1], i+1
+		case strings.HasPrefix(a, "--name="):
+			v := strings.TrimPrefix(a, "--name=")
+			name = &v
+		case a == "-c" || a == "--continue":
+			cont = true
+		case a == "-w" || a == "--worktree":
+			worktree = true
+		case slices.Contains([]string{"--no-share", "--no-share-history", "--share-history", "--require-session", "--debug"}, a):
+			runFlags = append(runFlags, a)
+		default:
+			rest = append(rest, a)
+		}
+	}
+	// In front of the first forwarded option: the account, then the name.
+	first := slices.IndexFunc(rest, func(a string) bool { return strings.HasPrefix(a, "-") })
+	if first < 0 {
+		first = len(rest)
+	}
+	pos, forwarded := rest[:first], rest[first:]
+	switch {
+	case len(pos) > 2:
+		return nil, fmt.Errorf("unexpected argument: %s", pos[2])
+	case len(pos) == 2 && name != nil:
+		return nil, errors.New("the name is given twice: as NAME and with -n/--name")
+	case len(pos) == 2:
+		name = &pos[1]
+	}
+	out := append(runFlags, pos[:min(1, len(pos))]...)
+	out = append(out, "--", "remote-control")
+	if name != nil {
+		out = append(out, "--name", *name)
+	}
+	if cont {
+		out = append(out, "--continue")
+	}
+	if worktree {
+		out = append(out, "--spawn", "worktree")
+	}
+	return append(append(out, forwarded...), tail...), nil
 }
 
 func takesValue(f string) bool {
@@ -396,12 +486,15 @@ func find(accts []account.Account, name string) (account.Account, error) {
 
 // window is a usage window in cswap's list --json.
 type window struct {
-	Pct      float64  `json:"pct"`
-	ResetsAt string   `json:"resetsAt,omitempty"`
-	Name     string   `json:"name,omitempty"`
-	Used     *float64 `json:"used,omitempty"`
-	Limit    *float64 `json:"limit,omitempty"`
-	Currency string   `json:"currency,omitempty"`
+	Pct      float64 `json:"pct"`
+	ResetsAt string  `json:"resetsAt,omitempty"`
+	Name     string  `json:"name,omitempty"`
+	// ProbeAfter on a scoped window the header probe read as spent: when it
+	// asks again, which an importing machine keeps.
+	ProbeAfter string   `json:"probeAfter,omitempty"`
+	Used       *float64 `json:"used,omitempty"`
+	Limit      *float64 `json:"limit,omitempty"`
+	Currency   string   `json:"currency,omitempty"`
 	// Pace on weekly windows, as cswap's: expectedPct and aheadOfPace once
 	// a day into the week; the projections, for --json only.
 	Expected  *float64 `json:"expectedPct,omitempty"`
@@ -442,6 +535,7 @@ type row struct {
 	Threshold   float64    `json:"threshold,omitempty"`
 	LoginExpiry string     `json:"loginExpiresAt,omitempty"`
 	Plan        *planJSON  `json:"plan,omitempty"`
+	UsableAt    string     `json:"usableAt,omitempty"` // list only: when an account at a limit can serve again
 }
 
 // planJSON is cswap's plan object.
@@ -504,6 +598,7 @@ func usageOf(a account.Account) *usageJSON {
 			u.SevenDay = w
 		case "weekly_scoped":
 			w.Name = l.Scope
+			w.ProbeAfter = stamp(l.ProbeAfter)
 			u.Scoped = append(u.Scoped, *w)
 		case "extra_usage":
 			used, limit := l.Used, l.Cap
@@ -514,6 +609,28 @@ func usageOf(a account.Account) *usageJSON {
 	return u
 }
 
+// availability is account.FreesUp on the reading a switch would decide on:
+// one too old to act on leaves the account unknown (claude-swap 9f2cfd9).
+// At is set only for an account at a limit with a known end.
+func availability(a account.Account, s account.Auto, now time.Time) account.Availability {
+	if !a.Usable(now) {
+		return account.Availability{State: account.Unknown}
+	}
+	return account.FreesUp(a, s, now)
+}
+
+// sortUsableFirst orders accts as list --usable-first: usable now, then
+// at a limit by when it frees up (no known end last), then unknown. Ties
+// keep their order.
+func sortUsableFirst(accts []account.Account, s account.Auto, now time.Time) {
+	rank := map[string]int{account.Usable: 0, account.Blocked: 1, account.Unknown: 2}
+	noEnd := func(av account.Availability) int { return map[bool]int{true: 1}[av.At.IsZero()] }
+	slices.SortStableFunc(accts, func(x, y account.Account) int {
+		ax, ay := availability(x, s, now), availability(y, s, now)
+		return cmp.Or(rank[ax.State]-rank[ay.State], noEnd(ax)-noEnd(ay), ax.At.Compare(ay.At))
+	})
+}
+
 // read refreshes the readings and lists the accounts by slot, as cswap's
 // list; the account in use when not added comes first, numberless.
 func (c *cmd) read(ctx context.Context) ([]account.Account, error) {
@@ -522,7 +639,7 @@ func (c *cmd) read(ctx context.Context) ([]account.Account, error) {
 	return accts, err
 }
 
-func (c *cmd) list(ctx context.Context, asJSON bool) error {
+func (c *cmd) list(ctx context.Context, asJSON, usableFirst bool) error {
 	accts, err := c.read(ctx)
 	if err != nil && len(accts) == 0 {
 		return err
@@ -531,6 +648,11 @@ func (c *cmd) list(ctx context.Context, asJSON bool) error {
 		fmt.Fprintln(c.errs, n)
 	}
 	now := c.b.Now()
+	auto, _ := c.b.AutoInEffect()
+	prefs, _ := c.b.Prefs()
+	if usableFirst {
+		sortUsableFirst(accts, auto, now)
+	}
 	if asJSON {
 		doc := map[string]any{"schemaVersion": 1, "activeAccountNumber": nil}
 		var rows []row
@@ -539,6 +661,7 @@ func (c *cmd) list(ctx context.Context, asJSON bool) error {
 				continue // a login nobody could be named for: an importer refuses a row without an email
 			}
 			r := toRow(a, now)
+			r.UsableAt = stamp(availability(a, auto, now).At)
 			if r.Active && r.Number > 0 {
 				doc["activeAccountNumber"] = r.Number
 			}
@@ -566,7 +689,13 @@ func (c *cmd) list(ctx context.Context, asJSON bool) error {
 		fmt.Fprintln(w, "No accounts are added yet: claude-manager add adds the one Claude Code uses; Add Account in the app signs in to another.")
 	}
 	for _, a := range accts {
-		fmt.Fprintln(w, listHead(a))
+		head := listHead(a, prefs.OrgTagShown(a.Email, accts))
+		if usableFirst {
+			if av := availability(a, auto, now); !av.At.IsZero() {
+				head += "  · usable in " + ago(av.At.Sub(now))
+			}
+		}
+		fmt.Fprintln(w, head)
 		for _, r := range listRows(a, now) {
 			fmt.Fprintln(w, "    "+r)
 		}
@@ -637,11 +766,12 @@ func (c *cmd) status(ctx context.Context, asJSON bool) error {
 		}
 		return json.NewEncoder(c.out).Encode(doc)
 	}
+	prefs, _ := c.b.Prefs()
 	switch {
 	case i < 0 || accts[i].Email == "":
 		fmt.Fprintln(c.out, "Not signed in to Claude Code.")
 	default: // cswap's status: the account and its usage
-		head := strings.TrimSpace(listHead(accts[i]))
+		head := strings.TrimSpace(listHead(accts[i], prefs.OrgTagShown(accts[i].Email, accts)))
 		if !accts[i].Added {
 			head += " (not managed)"
 		}
@@ -1102,6 +1232,11 @@ func (c *cmd) config(rest []string, asJSON bool) error {
 		if s, err := get(rest[1]); err == nil {
 			fmt.Fprintf(c.out, "%s = %s\n", s.Key, s.Value)
 		}
+		if fable, _ := get("usage.fableProbe"); strings.HasPrefix(rest[1], "usage.") && fable.Value == "true" {
+			if probe, _ := get("usage.headerProbe"); probe.Value != "true" { // the Fable request rides on the header probe's
+				fmt.Fprintln(c.errs, "usage.fableProbe does nothing until usage.headerProbe is true")
+			}
+		}
 	case "unset":
 		if len(rest) < 2 {
 			return errors.New("config unset <key>")
@@ -1204,8 +1339,8 @@ func (c *cmd) runDefault(key, folder, why string, share account.Share, args []st
 }
 
 // listHead is an account's first line in list: in use, slot, email, alias,
-// tag, plan, and (disabled) when held out of auto-switch.
-func listHead(a account.Account) string {
+// tag (when ui.orgTag shows it), plan, and (disabled) when held out of auto-switch.
+func listHead(a account.Account, showTag bool) string {
 	mark := " "
 	if a.InUse {
 		mark = "*"
@@ -1225,7 +1360,11 @@ func listHead(a account.Account) string {
 	if a.AutoOff {
 		off = " (disabled)"
 	}
-	return fmt.Sprintf("%s %2s %s%s [%s]%s%s", mark, slotOf(a), a.Email, alias, tag(a), plan, off)
+	org := ""
+	if showTag { // ui.orgTag
+		org = " [" + tag(a) + "]"
+	}
+	return fmt.Sprintf("%s %2s %s%s%s%s%s", mark, slotOf(a), a.Email, alias, org, plan, off)
 }
 
 // listRows are an account's rows in list, as cswap's: each window with
@@ -1235,15 +1374,31 @@ func listHead(a account.Account) string {
 func listRows(a account.Account, now time.Time) []string {
 	var out []string
 	usable := a.Usable(now)
-	if !usable && a.Err != "" && len(a.Limits) > 0 && !a.ReadAt.IsZero() {
+	read := len(a.Limits) > 0 && !a.ReadAt.IsZero()
+	dead := read && a.Err != "" && usageStatus(a) != "unavailable" // a lapsed login: its last figure, no rows
+	// A reading whose latest ask failed, or too old to decide on, is headed
+	// by its age so no row below reads as current (claude-swap 9bc83a5).
+	headed := read && !dead && (a.Err != "" || !usable)
+	switch {
+	case dead:
 		p, _ := account.Fullest(a)
 		out = append(out, fmt.Sprintf("last seen %.0f%% used · %s ago", p, ago(now.Sub(a.ReadAt))))
+	case headed:
+		head := "last read " + ago(now.Sub(a.ReadAt)) + " ago"
+		if a.Err != "" {
+			head += " (" + strings.TrimSuffix(a.Err, ".") + ")"
+		}
+		out = append(out, head)
 	}
 	for _, l := range a.Limits {
-		if !usable && a.Err != "" {
+		if a.Err != "" && !usable && !headed {
 			break
 		}
 		body := fmt.Sprintf("%3.0f%%", l.Percent)
+		if l.Passed(now) { // the figure is the window that ended: none, and no marker
+			out = append(out, fmt.Sprintf("%-22s %4s   %-6s %s", l.Label()+":", "?", "reset", clock(l.ResetsAt, now)))
+			continue
+		}
 		if l.Kind == "extra_usage" && l.Cap > 0 {
 			body += fmt.Sprintf("   %s / %s", money(l.Used, l.Currency), money(l.Cap, l.Currency))
 		}
@@ -1258,10 +1413,10 @@ func listRows(a account.Account, now time.Time) []string {
 		}
 		out = append(out, fmt.Sprintf("%-22s %s", l.Label()+":", body))
 	}
-	if usable && now.Sub(a.ReadAt) >= time.Minute {
+	if usable && !headed && now.Sub(a.ReadAt) >= time.Minute {
 		out = append(out, "read "+ago(now.Sub(a.ReadAt))+" ago")
 	}
-	if a.Err != "" {
+	if a.Err != "" && !headed {
 		out = append(out, a.Err)
 	}
 	if !a.GoodUntil.IsZero() {

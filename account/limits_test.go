@@ -96,3 +96,23 @@ func TestParseUsageExtraUsage(t *testing.T) {
 		t.Errorf("no currency: %+v", got[1])
 	}
 }
+
+// claude-swap's window_reset_passed: a window whose reset has come describes
+// the window that ended; one with no reset has not passed one.
+func TestLimitPassed(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		l    Limit
+		want bool
+	}{
+		"ahead":        {Limit{Kind: "session", ResetsAt: now.Add(time.Minute)}, false},
+		"at the reset": {Limit{Kind: "session", ResetsAt: now}, true},
+		"behind":       {Limit{Kind: "weekly_all", ResetsAt: now.Add(-time.Hour)}, true},
+		"no reset":     {Limit{Kind: "session"}, false},
+		"spend":        {Limit{Kind: "extra_usage", ResetsAt: now.Add(-time.Hour)}, false},
+	} {
+		if got := c.l.Passed(now); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}

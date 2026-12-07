@@ -40,6 +40,7 @@ type anthropic struct {
 	tokenAs   map[string]Profile     // a refresh token's renewal names its account and organization
 	resets    map[string]string      // a token's session reset, where not t0+3h
 	probe     map[string]probeAnswer // "<token> <model>": the header probe's answer; none is 401
+	usageHdr  map[string]string      // headers on every usage answer: request-id, cf-ray
 	plans     map[string]string      // a token's rate_limit_tier in its profile
 	calls     []string               // "profile <token>", "usage <token>", "renew <refresh token>"
 	onProfile func()
@@ -67,6 +68,9 @@ func (f *anthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"account":{"uuid":%q,"email":%q},"organization":{"uuid":%q,"name":%q,"rate_limit_tier":%q}}`, p.AccountUUID, p.Email, p.OrgUUID, p.OrgName, f.plans[tok])
 	case "/api/oauth/usage":
 		f.calls = append(f.calls, "usage "+tok)
+		for k, v := range f.usageHdr {
+			w.Header().Set(k, v)
+		}
 		if s, ok := f.status[tok]; ok {
 			if s == http.StatusTooManyRequests {
 				w.Header().Set("Retry-After", "600")

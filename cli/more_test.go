@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lang315/claude-manager/account"
+	"github.com/lang315/claude-manager/internal/fixture"
 	"github.com/lang315/claude-manager/store"
 )
 
@@ -358,13 +360,38 @@ func TestNextDelay(t *testing.T) {
 		{"blocked until the earliest reset and a minute", true, []account.Account{spent(20 * min), spent(8 * min)}, 0.5, min, 9 * min},
 		{"blocked, soon: at least the interval", true, []account.Account{spent(30 * time.Second)}, 0.5, 2 * min, 2 * min},
 		{"blocked, far: ten minutes", true, []account.Account{spent(3 * 60 * min)}, 0.5, min, 10 * min},
-		{"blocked, latest window of an account", true, []account.Account{{Limits: []account.Limit{{Percent: 100, ResetsAt: t0.Add(5 * min)}, {Percent: 100, ResetsAt: t0.Add(30 * min)}}}}, 0.5, min, 10 * min},
-		{"blocked, a reset unknown", true, []account.Account{spent(8 * min), {Limits: []account.Limit{{Percent: 100}}}}, 0.5, min, 5 * min},
+		{"blocked, latest window of an account", true, []account.Account{{Limits: []account.Limit{{Kind: "session", Percent: 100, ResetsAt: t0.Add(5 * min)}, {Kind: "weekly_all", Percent: 100, ResetsAt: t0.Add(30 * min)}}}}, 0.5, min, 10 * min},
+		{"blocked, a reset unknown", true, []account.Account{spent(8 * min), {Limits: []account.Limit{{Kind: "session", Percent: 100}}}}, 0.5, min, 5 * min},
 		{"blocked, already past reset: unprovable", true, []account.Account{spent(0)}, 0.5, min, 5 * min},
 		{"blocked, none known", true, nil, 0.5, min, 5 * min},
 		{"blocked, none known, interval longer", true, nil, 0.5, 8 * min, 8 * min},
 	} {
-		if got := nextDelay(c.interval, c.blocked, false, c.accts, t0, c.rnd); got != c.want {
+		if got := nextDelay(c.interval, c.blocked, false, c.accts, account.Auto{}, t0, c.rnd); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The wait for a recovery goes by the windows auto-switch weighs
+// (account.FreesUp): a spent per-model window counts only when --model
+// names it, and a full window already past its reset is a recovery that
+// can't be proven, as a spent one with no reset.
+func TestNextDelayWindowsAutoWeighs(t *testing.T) {
+	min := time.Minute
+	week := account.Account{Limits: []account.Limit{{Kind: "weekly_all", Percent: 100, ResetsAt: t0.Add(20 * min)}}}
+	fable := account.Account{Limits: []account.Limit{{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: t0.Add(8 * min)}}}
+	passed := account.Account{Limits: []account.Limit{{Kind: "session", Percent: 100, ResetsAt: t0.Add(-min)}}}
+	for _, c := range []struct {
+		name  string
+		auto  account.Auto
+		accts []account.Account
+		want  time.Duration
+	}{
+		{"Fable not weighed", account.Auto{}, []account.Account{week, fable}, 10 * min},
+		{"Fable weighed", account.Auto{Model: "Fable"}, []account.Account{week, fable}, 9 * min},
+		{"a spent window already past: unprovable", account.Auto{}, []account.Account{week, passed}, 5 * min},
+	} {
+		if got := nextDelay(min, true, false, c.accts, c.auto, t0, 0.5); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -402,7 +429,7 @@ func TestNextDelayHoldAndPlan(t *testing.T) {
 		{"no account in use: the wait stands", false, false, []account.Account{{NextPoll: t0.Add(s)}}, 100 * s, 100 * s},
 		{"a wait under the floor is never raised", false, false, inUse(5 * s), 15 * s, 15 * s},
 	} {
-		if got := nextDelay(c.interval, c.blocked, c.held, c.accts, t0, 0.5); got != c.want {
+		if got := nextDelay(c.interval, c.blocked, c.held, c.accts, account.Auto{}, t0, 0.5); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -431,5 +458,155 @@ func TestPurgeWarnsOfParkedTranscripts(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(b.b.Dir, "history-conflicts", "s.jsonl"), []byte("x"), 0o644))
 	if _, out, _ := b.run(t, "", "purge"); !strings.Contains(out, "ONLY remaining copy") {
 		t.Errorf("prompt: %q", out)
+	}
+}
+
+// claude-swap d276cdb: rc and remote-control are run with remote-control in
+// front of what goes to claude: NAME or -n, -c and -w as shortcuts, and any
+// other option forwarded as typed.
+func TestRemoteControl(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want []string
+		fail string
+	}{
+		{[]string{"rc", "bob@example.com"}, []string{"remote-control"}, ""},
+		{[]string{"rc", "bob@example.com", "laptop", "-w", "-c"}, []string{"remote-control", "--name", "laptop", "--continue", "--spawn", "worktree"}, ""},
+		{[]string{"remote-control", "-n", "laptop", "bob@example.com", "--worktree", "--continue"}, []string{"remote-control", "--name", "laptop", "--continue", "--spawn", "worktree"}, ""},
+		{[]string{"rc", "bob@example.com", "--name=x"}, []string{"remote-control", "--name", "x"}, ""},
+		{[]string{"rc", "bob@example.com", "--capacity", "4", "-w"}, []string{"remote-control", "--spawn", "worktree", "--capacity", "4"}, ""},
+		{[]string{"rc", "bob@example.com", "laptop", "--", "-d", "api"}, []string{"remote-control", "--name", "laptop", "-d", "api"}, ""},
+		{[]string{"rc", "bob@example.com", "--no-share", "--", "--x"}, []string{"remote-control", "--x"}, ""},
+		{[]string{"rc", "bob@example.com", "laptop", "-n", "again"}, nil, "the name is given twice"},
+		{[]string{"rc", "bob@example.com", "laptop", "extra"}, nil, "unexpected argument: extra"},
+		{[]string{"rc", "bob@example.com", "-n"}, nil, "-n takes a name"},
+	} {
+		a := newApp(t)
+		var got []string
+		a.b.Launch = func(f, p string, args ...string) error { got = args; return nil }
+		a.b.Running = func(string) (bool, error) { return false, nil }
+		code, out, errs := a.run(t, "", c.args...)
+		switch {
+		case c.fail != "" && (code != failed || !strings.Contains(errs, c.fail) || got != nil):
+			t.Errorf("%v: %d %q %q", c.args, code, errs, got)
+		case c.fail == "" && (code != ok || !slices.Equal(got, c.want) || !strings.Contains(out, "as bob@example.com")):
+			t.Errorf("%v: %d %q %q, want %q", c.args, code, errs, got, c.want)
+		}
+	}
+}
+
+// With no account named, rc goes by the folder's mapping, as run does; a
+// lone argument is the account, so the name takes -n.
+func TestRemoteControlMapped(t *testing.T) {
+	a := newApp(t)
+	dir := t.TempDir()
+	if code, _, errs := a.run(t, "", "map", "bob@example.com", dir); code != ok {
+		t.Fatalf("map: %d %s", code, errs)
+	}
+	t.Chdir(dir)
+	var got []string
+	a.b.Launch = func(f, p string, args ...string) error { got = args; return nil }
+	a.b.Running = func(string) (bool, error) { return false, nil }
+	if code, out, errs := a.run(t, "", "rc", "-n", "laptop"); code != ok || !strings.Contains(out, "as bob@example.com") || !slices.Equal(got, []string{"remote-control", "--name", "laptop"}) {
+		t.Errorf("rc -n: %d %q %q %q", code, out, errs, got)
+	}
+}
+
+// loginApp is newApp with a claude that signs in as bob ("bob-new-rt"), the
+// account added already, and the code "good" to type.
+func loginApp(t *testing.T) *app {
+	t.Helper()
+	a := newApp(t)
+	file := filepath.Join(t.TempDir(), "login.json")
+	must(t, os.WriteFile(file, []byte(strings.Replace(string(login("bob")), "bob-rt", "bob-new-rt", 1)), 0o600))
+	bin := fixture.FakeClaude(t, fixture.Claude{Link: "https://claude.ai/oauth/x", Login: file,
+		OAuthAccount: `{"accountUuid":"bob","emailAddress":"bob@example.com","organizationUuid":"org"}`})
+	a.b.Claude = func() (string, error) { return bin, nil }
+	return a
+}
+
+func savedRefresh(t *testing.T, a *app) string {
+	t.Helper()
+	raw, err := a.v.Get(account.ParkService, "bob/org")
+	must(t, err)
+	var l struct {
+		O struct {
+			R string `json:"refreshToken"`
+		} `json:"claudeAiOauth"`
+	}
+	must(t, json.Unmarshal(raw, &l))
+	return l.O.R
+}
+
+// claude-swap 6d25026: login signs in through claude in a scratch profile and
+// asks for the code; a healthy stored login is kept unless the account was
+// named, in which case it is replaced.
+func TestLogin(t *testing.T) {
+	a := loginApp(t)
+	code, out, errs := a.run(t, "good\n", "login")
+	if code != ok || !strings.Contains(out, "https://claude.ai/oauth/x") || !strings.Contains(out, "Open the link") || !strings.Contains(out, "Already saved") ||
+		!strings.Contains(out, "bob@example.com") || savedRefresh(t, a) != "bob-rt" {
+		t.Fatalf("bare: %d %q %q saved %s", code, out, errs, savedRefresh(t, a))
+	}
+	code, out, errs = a.run(t, "good\n", "login", "bob@example.com", "--alias", "Home")
+	if code != ok || !strings.Contains(out, "Updated credentials") || savedRefresh(t, a) != "bob-new-rt" {
+		t.Fatalf("named: %d %q %q", code, out, errs)
+	}
+	if accts, _ := a.b.Blocks(); !slices.ContainsFunc(accts, func(x account.Account) bool { return x.Alias == "home" }) {
+		t.Error("no alias set")
+	}
+	// An account not added yet is added, in the next slot.
+	b := loginApp(t)
+	must(t, b.b.Remove("bob/org"))
+	if code, out, errs := b.run(t, "good\n", "login"); code != ok || !strings.Contains(out, "Added Account") || !strings.Contains(out, "claude-manager switch") || savedRefresh(t, b) != "bob-new-rt" {
+		t.Errorf("added: %d %q %q", code, out, errs)
+	}
+}
+
+func TestLoginRefusals(t *testing.T) {
+	a := loginApp(t)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"login", "--email", "carol@example.com"}, "not carol@example.com"},
+		{[]string{"login", "bob@example.com", "--email", "bob@example.com"}, "can't be given with an account"},
+		{[]string{"login", "nobody@example.com"}, "no account"},
+		{[]string{"list", "--sso"}, "--sso can only be used with login"},
+		{[]string{"status", "--browser"}, "--browser can only be used with login"},
+	} {
+		code, _, errs := a.run(t, "good\n", c.args...)
+		if code != failed || !strings.Contains(errs, c.want) || savedRefresh(t, a) != "bob-rt" {
+			t.Errorf("%v: %d %q", c.args, code, errs)
+		}
+	}
+	// No code typed: the sign-in is cancelled, nothing changes.
+	if code, out, _ := a.run(t, "", "login", "bob@example.com"); code != ok || !strings.Contains(out, "cancelled") || savedRefresh(t, a) != "bob-rt" {
+		t.Errorf("cancel: %d %q", code, out)
+	}
+}
+
+// claude-swap fa6c4cb: a Fable window kept spent carries its "ask again
+// after" through list --json, and config says the Fable probe does nothing
+// until the header probe is on.
+func TestFableProbeCLI(t *testing.T) {
+	a := newApp(t)
+	file := filepath.Join(t.TempDir(), "list.json")
+	must(t, os.WriteFile(file, []byte(`{"schemaVersion":1,"accounts":[{"email":"bob@example.com","organizationUuid":"org","usageStatus":"ok","usageAgeSeconds":1,`+
+		`"usage":{"fiveHour":{"pct":4},"scoped":[{"name":"Fable","pct":100,"resetsAt":"2026-10-30T00:00:00Z","probeAfter":"2026-10-28T00:00:00Z"}]}}]}`), 0o600))
+	if code, out, _ := a.run(t, "", "import-usage", file); code != ok {
+		t.Fatalf("import: %d %s", code, out)
+	}
+	_, out, _ := a.run(t, "", "list", "--json")
+	if !strings.Contains(out, `"probeAfter": "2026-10-28T00:00:00Z"`) && !strings.Contains(out, `"probeAfter":"2026-10-28T00:00:00Z"`) {
+		t.Errorf("list --json: %s", out)
+	}
+	code, out, errs := a.run(t, "", "config", "set", "usage.fableProbe", "true")
+	if code != ok || out != "usage.fableProbe = true\n" || !strings.Contains(errs, "usage.fableProbe does nothing until usage.headerProbe is true") {
+		t.Errorf("hint: %d %q %q", code, out, errs)
+	}
+	a.run(t, "", "config", "set", "usage.headerProbe", "true")
+	if _, _, errs := a.run(t, "", "config", "set", "usage.fableProbe", "true"); errs != "" {
+		t.Errorf("hint with the header probe on: %q", errs)
 	}
 }

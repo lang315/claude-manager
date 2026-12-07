@@ -40,6 +40,14 @@ type Auto struct {
 	// Probe reads setup-token accounts' limits with 1-token requests
 	// (usage.headerProbe): each is a real request on the account.
 	Probe bool `json:"headerProbe,omitempty"`
+	// FableProbe adds a 1-token Fable request to each probe, for Fable's
+	// weekly window (usage.fableProbe): its own opt-in, as it spends Fable's
+	// quota, and it acts only with Probe on.
+	FableProbe bool `json:"fableProbe,omitempty"`
+	// RequestLog logs a line per usage request (usage.requestLog): outcome,
+	// a tag of the token, the account and Anthropic's request ids, to trace
+	// a 429 to what sent it.
+	RequestLog bool `json:"requestLog,omitempty"`
 	// Keys lets auto-switch fall back on an API key account when no account
 	// with a subscription has room and it must move: past the line, at the
 	// limit or on a failover, never for a consume-first or priority nudge

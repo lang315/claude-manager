@@ -19,12 +19,14 @@ func TestLimitsAddToken(t *testing.T) {
 	l.tt.Frame()
 	must(t, l.tt.Click("Read setup-token usage"))
 	l.tt.Frame()
+	must(t, l.tt.Click("Also read Fable usage"))
+	l.tt.Frame()
 	must(t, l.tt.Click("Add"))
 	waitFor(t, l.tt, func() bool {
 		return l.tt.HasText("ci@example.com") && l.tt.HasText("Setup-token") && l.tt.HasText("37%")
 	})
-	if s, _ := l.book.AutoSettings(); !s.Probe {
-		t.Error("probe not turned on")
+	if s, _ := l.book.AutoSettings(); !s.Probe || !s.FableProbe {
+		t.Errorf("probe not turned on: %+v", s)
 	}
 	clickMenu(t, l.tt, "ci@example.com")
 	for _, item := range []string{"Sign In Again", "Open in Terminal…"} {

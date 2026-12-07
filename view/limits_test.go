@@ -546,3 +546,20 @@ func TestLimitsSwitchButtonNotOffered(t *testing.T) {
 		t.Errorf("a Switch button outside Claude Code's default folder: %q", l.tt.Texts())
 	}
 }
+
+// claude-swap 9bc83a5: a window whose reset has passed shows "?" and its
+// reset clock, never the old 100% nor "Limit reached".
+func TestLimitsPassedWindowHasNoFigure(t *testing.T) {
+	l := limitsApp(t)
+	l.weeklyReset.Store("2026-10-25T02:00:00Z") // before fixture.Now
+	l.open(t)
+	waitFor(t, l.tt, func() bool { return l.tt.HasText("?") })
+	for _, s := range []string{"100%", "Limit reached"} {
+		if l.tt.HasText(s) {
+			t.Errorf("%q shown in %q", s, l.tt.Texts())
+		}
+	}
+	if !l.tt.HasText("reset Oct 25, 02:00") {
+		t.Errorf("no reset clock in %q", l.tt.Texts())
+	}
+}

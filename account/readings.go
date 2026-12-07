@@ -34,7 +34,8 @@ type readingRow struct {
 		} `json:"spend"`
 		Scoped []struct {
 			readingWindow
-			Name string `json:"name"`
+			Name       string `json:"name"`
+			ProbeAfter string `json:"probeAfter"` // claude-swap fa6c4cb: the Fable probe's pause, kept
 		} `json:"scoped"`
 	} `json:"usage"`
 }
@@ -194,8 +195,14 @@ func (r readingRow) limits() ([]Limit, error) {
 		if s.Name == "" {
 			return nil, errors.New("has a model window with no name")
 		}
+		n := len(out)
 		if err := add("weekly_scoped", s.Name, s.readingWindow, s.Name); err != nil {
 			return nil, err
+		}
+		if s.ProbeAfter != "" && len(out) > n {
+			if out[n].ProbeAfter = when(s.ProbeAfter); out[n].ProbeAfter.IsZero() {
+				return nil, fmt.Errorf("has a bad %s probeAfter", s.Name)
+			}
 		}
 	}
 	if s := u.Spend; s != nil {

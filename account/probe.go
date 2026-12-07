@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,39 +24,62 @@ const (
 )
 
 // probeScoped is each model probed for its own weekly window: its header
-// bucket and the name the usage endpoint gives that window.
-var probeScoped = []struct{ model, bucket, name string }{{"claude-fable-5-1", "7d_oi", "Fable"}}
+// bucket, the name the usage endpoint gives that window, and the
+// representative claim the headers give when it is the limit in question
+// (Claude Code labels Fable's the "Fable limit").
+var probeScoped = []struct{ model, bucket, name, claim string }{{"claude-fable-5-1", "7d_oi", "Fable", "seven_day_overage_included"}}
+
+const (
+	scopedRetry    = time.Hour          // a spent window that names no reset nor Retry-After: asked again after this
+	scopedMaxPause = 7 * 24 * time.Hour // no pause is longer than a weekly window
+)
 
 // Probe reads token's limits from the rate-limit headers of 1-token
-// requests: a Haiku one for the 5h and 7d windows, then one per scoped
-// model. A 429 refusing the account reads as its five-hour window at 100%
-// until the refusal ends; a refused scoped model, as that model's window
-// at 100%.
-func (a *API) Probe(ctx context.Context, token string, now time.Time) ([]Limit, error) {
+// requests: a Haiku one for the 5h and 7d windows, then, with fable (the
+// opt-in usage.fableProbe, a request of its own on Fable's quota), one per
+// scoped model. A 429 refusing the account reads as its five-hour window at
+// 100% until the refusal ends.
+//
+// A scoped window read as spent (claude-swap fa6c4cb) is 100%, ends at its
+// own reset and carries ProbeAfter: usage only rises within a window, so
+// until then another request could only be refused or billed to usage
+// credits. last, the account's stored reading, is where that is found: a
+// paused row is kept as it is, not asked about. None is sent for a main
+// probe that was refused or served as rejected: the account is past a
+// limit of its own.
+func (a *API) Probe(ctx context.Context, token string, now time.Time, fable bool, last []Limit) ([]Limit, error) {
 	h, status, err := a.probe(ctx, token, probeModel)
 	if err != nil {
 		return nil, err
 	}
-	if refused(h, status) {
-		return []Limit{{Kind: "session", Percent: 100, ResetsAt: refusalEnds(h, "", now), Refused: true}}, nil
-	}
-	if status != http.StatusOK {
-		return nil, probeError(status, h)
-	}
 	var out []Limit
-	for _, w := range []struct{ bucket, kind string }{{"5h", "session"}, {"7d", "weekly_all"}} {
-		if l, ok := unified(h, w.bucket, w.kind, ""); ok {
-			out = append(out, l)
+	rejected := h.Get("anthropic-ratelimit-unified-status") == "rejected"
+	if refused(h, status) {
+		out = []Limit{{Kind: "session", Percent: 100, ResetsAt: refusalEnds(h, now), Refused: true}}
+	} else {
+		if status != http.StatusOK {
+			return nil, probeError(status, h)
+		}
+		for _, w := range []struct{ bucket, kind string }{{"5h", "session"}, {"7d", "weekly_all"}} {
+			if l, ok := unified(h, w.bucket, w.kind, ""); ok {
+				out = append(out, l)
+			}
 		}
 	}
 	for _, s := range probeScoped {
+		if !fable {
+			break
+		}
+		if l, ok := pausedScoped(last, s.name, now); ok {
+			out = append(out, l)
+			continue
+		}
+		if rejected {
+			continue
+		}
 		h, status, err := a.probe(ctx, token, s.model)
-		switch {
-		case err != nil:
-		case refused(h, status):
-			out = append(out, Limit{Kind: "weekly_scoped", Scope: s.name, Percent: 100, ResetsAt: refusalEnds(h, s.bucket, now), Refused: true})
-		case status == http.StatusOK:
-			if l, ok := unified(h, s.bucket, "weekly_scoped", s.name); ok {
+		if err == nil && (status == http.StatusOK || refused(h, status)) {
+			if l, ok := scopedLimit(h, status, s.bucket, s.name, s.claim, now); ok {
 				out = append(out, l)
 			}
 		}
@@ -64,6 +88,76 @@ func (a *API) Probe(ctx context.Context, token string, now time.Time) ([]Limit, 
 		return nil, errNoLimits
 	}
 	return out, nil
+}
+
+// pausedScoped is the stored row for the window name while its probe is
+// paused: ProbeAfter ahead, no more than a week away (a reading imported
+// from another machine can carry anything), and the window's own reset not
+// passed.
+func pausedScoped(last []Limit, name string, now time.Time) (Limit, bool) {
+	for _, l := range last {
+		if l.Kind == "weekly_scoped" && l.Scope == name && l.ProbeAfter.After(now) && !l.ProbeAfter.After(now.Add(scopedMaxPause)) &&
+			(l.ResetsAt.IsZero() || now.Before(l.ResetsAt)) {
+			return l, true
+		}
+	}
+	return Limit{}, false
+}
+
+// scopedLimit is the window a scoped model's answer reports, if it reports
+// one. It is spent when the unified status is rejected for it, when the
+// window's own status is, or at 100%: Claude Code reads a rejected status
+// as "at or past its limit", and a served one as run on usage credits, so
+// either way no further request is sent before ProbeAfter. The unified
+// status is for this window only when its representative claim names it
+// or there is none: one that names another limit (the 5h window filling,
+// the credits running out) is not, and the window reads from its own
+// headers alone. A wrongly spent window stays so until ProbeAfter; a
+// wrongly open one costs a request the next poll corrects.
+func scopedLimit(h http.Header, status int, bucket, name, claim string, now time.Time) (Limit, bool) {
+	base := "anthropic-ratelimit-unified-" + bucket
+	l, ok := unified(h, bucket, "weekly_scoped", name)
+	own := h.Get("anthropic-ratelimit-unified-status") == "rejected" && slices.Contains([]string{"", claim}, h.Get("anthropic-ratelimit-unified-representative-claim"))
+	if !own && h.Get(base+"-status") != "rejected" && !(ok && l.Percent >= 100) {
+		return l, ok
+	}
+	// A refusal's Retry-After moves only ProbeAfter: as the reset it would
+	// end before the window does.
+	var retry time.Duration
+	l = Limit{Kind: "weekly_scoped", Scope: name, Percent: max(l.Percent, 100), ResetsAt: epoch(h.Get(base + "-reset"))}
+	if own {
+		retry = retrySeconds(h)
+		if l.ResetsAt.IsZero() {
+			l.ResetsAt = epoch(h.Get("anthropic-ratelimit-unified-reset"))
+		}
+		l.Refused = status == http.StatusTooManyRequests
+	}
+	l.ProbeAfter = probeAfter(now, l.ResetsAt, retry)
+	return l, true
+}
+
+// probeAfter is when a window just read as spent is asked about again: the
+// server's Retry-After, else its reset, else in an hour; never past the
+// reset (the row says nothing after it) nor more than a week away.
+func probeAfter(now, resets time.Time, retry time.Duration) time.Time {
+	until := now.Add(scopedRetry)
+	switch {
+	case retry > 0:
+		until = now.Add(retry)
+	case !resets.IsZero():
+		until = resets
+	}
+	if !resets.IsZero() && resets.Before(until) {
+		until = resets
+	}
+	return minTime(until, now.Add(scopedMaxPause))
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 func (a *API) probe(ctx context.Context, token, model string) (http.Header, int, error) {
@@ -94,17 +188,20 @@ func refused(h http.Header, status int) bool {
 }
 
 // refusalEnds is when a refusal lifts: Retry-After from now, else the
-// bucket's reset, else the unified reset.
-func refusalEnds(h http.Header, bucket string, now time.Time) time.Time {
-	if s, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && s > 0 {
-		return now.Add(time.Duration(s) * time.Second)
-	}
-	if bucket != "" {
-		if t := epoch(h.Get("anthropic-ratelimit-unified-" + bucket + "-reset")); !t.IsZero() {
-			return t
-		}
+// unified reset.
+func refusalEnds(h http.Header, now time.Time) time.Time {
+	if d := retrySeconds(h); d > 0 {
+		return now.Add(d)
 	}
 	return epoch(h.Get("anthropic-ratelimit-unified-reset"))
+}
+
+// retrySeconds is a refusal's Retry-After, 0 where it gives none.
+func retrySeconds(h http.Header) time.Duration {
+	if s, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return 0
 }
 
 func probeError(status int, h http.Header) error {
