@@ -537,3 +537,29 @@ func TestSwitchForceKeepsReplacedLogin(t *testing.T) {
 		t.Fatalf("the replaced login was not kept: %+v", l)
 	}
 }
+
+// ~/.claude.json and the login's own uuids name alice, its access token has
+// lapsed, and bob's saved login already holds its refresh token: it is bob's
+// copy. Alice's own login must not be overwritten with it (claude-swap ab6e57c).
+func TestSwitchLapsedLoginAnotherAccountHolds(t *testing.T) {
+	b, v, _, _ := switchBook(t)
+	_, err := b.keep(login("alice-own", "alice-rt", t0.Add(30*time.Minute)).Marshal(), alice, json.RawMessage(`{"accountUuid":"alice","emailAddress":"alice@example.com","organizationUuid":"org-a"}`))
+	must(t, err)
+	must(t, v.Put(liveDefault, "me", withUUIDs(t, stored(t, login("bob-at-old", "bob-rt", t0.Add(time.Hour))), alice)))
+	b.Now = func() time.Time { return t0.Add(2 * time.Hour) }
+	before := get(t, v, liveDefault, "me")
+	must(t, b.Switch(ctx, bob.Key())) // the login is bob's already
+	if !bytes.Equal(get(t, v, liveDefault, "me"), before) {
+		t.Error("bob's own login was rewritten")
+	}
+	if l, _ := parseLogin(get(t, v, ParkService, alice.Key())); l.RefreshToken != "alice-rt" {
+		t.Errorf("alice's saved login was overwritten with %q", l.RefreshToken)
+	}
+	must(t, b.Switch(ctx, alice.Key())) // away from bob's login, to the account the config names
+	if l, _ := parseLogin(get(t, v, liveDefault, "me")); l.AccessToken != "alice-own" {
+		t.Errorf("login in use %q, want alice's saved one", l.AccessToken)
+	}
+	if l, _ := parseLogin(get(t, v, ParkService, bob.Key())); l.RefreshToken != "bob-rt" {
+		t.Errorf("bob's saved login = %q", l.RefreshToken)
+	}
+}

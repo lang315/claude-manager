@@ -244,11 +244,32 @@ func (b *Book) whose(ctx context.Context, blob []byte) (*Profile, error) {
 			return nil, err
 		}
 	}
+	// holder is the added account but skip whose saved login holds this
+	// refresh token.
+	holder := func(skip string) *Profile {
+		for _, a := range b.added {
+			if a.Key() == skip {
+				continue
+			}
+			saved, err := b.Vault.Get(ParkService, a.Key())
+			if err != nil {
+				continue
+			}
+			if s, err := parseLogin(saved); err == nil && l.RefreshToken != "" && s.RefreshToken == l.RefreshToken {
+				return &Profile{AccountUUID: a.AccountUUID, Email: a.Email, OrgUUID: a.OrgUUID, OrgName: a.OrgName}
+			}
+		}
+		return nil
+	}
 	// A wrong owner would lose that account's only saved login: the
 	// login's own uuids count only when ~/.claude.json names the same
-	// account.
+	// account, and not when another account already stores the login
+	// (claude-swap's ab6e57c: Claude Code can relabel the config).
 	if k := keyOf(oauthOf(blob)); lapsed && k != "" && k == b.Home.accountKey() {
 		if i := slices.IndexFunc(b.added, func(a Account) bool { return a.Key() == k }); i >= 0 {
+			if p := holder(k); p != nil {
+				return p, nil
+			}
 			a := b.added[i]
 			if saved, err := b.Vault.Get(ParkService, k); err == nil {
 				if s, err := parseLogin(saved); err == nil && s.ExpiresAt > l.ExpiresAt {
@@ -258,14 +279,8 @@ func (b *Book) whose(ctx context.Context, blob []byte) (*Profile, error) {
 			return &Profile{AccountUUID: a.AccountUUID, Email: a.Email, OrgUUID: a.OrgUUID, OrgName: a.OrgName}, nil
 		}
 	}
-	for _, a := range b.added {
-		saved, err := b.Vault.Get(ParkService, a.Key())
-		if err != nil {
-			continue
-		}
-		if s, err := parseLogin(saved); err == nil && l.RefreshToken != "" && s.RefreshToken == l.RefreshToken {
-			return &Profile{AccountUUID: a.AccountUUID, Email: a.Email, OrgUUID: a.OrgUUID, OrgName: a.OrgName}, nil
-		}
+	if p := holder(""); p != nil {
+		return p, nil
 	}
 	return nil, errLiveWhose
 }
