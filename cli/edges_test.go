@@ -386,3 +386,70 @@ func TestListRowsHeadsAFailedReading(t *testing.T) {
 		t.Errorf("dead: %q", rows)
 	}
 }
+
+// claude-swap 9f2cfd9: list --usable-first puts accounts usable now first,
+// then those at a limit by when they free up, and says "usable in 3h 0m";
+// list --json gains usableAt for such accounts, with or without the flag.
+func TestListUsableFirst(t *testing.T) {
+	a := newApp(t)
+	a.usage["bob"] = 100 // slot 1, spent until 15:00; alice, in use, has room
+	if _, out, _ := a.run(t, "", "list"); strings.Index(out, "bob@") > strings.Index(out, "alice@") || strings.Contains(out, "usable in") {
+		t.Errorf("plain list moved or noted accounts:\n%s", out)
+	}
+	code, out, errs := a.run(t, "", "list", "--usable-first")
+	if code != ok || strings.Index(out, "alice@") > strings.Index(out, "bob@") || strings.Count(out, "usable in 3h 0m") != 1 ||
+		!strings.Contains(out[strings.Index(out, "bob@"):], "usable in 3h 0m") {
+		t.Errorf("--usable-first: %d\n%s%s", code, out, errs)
+	}
+	for _, c := range []struct {
+		args        []string
+		first, last string // the order, and which of the two says usableAt
+	}{
+		{[]string{"list", "--json"}, "bob@example.com", "bob@example.com"},
+		{[]string{"list", "--json", "--usable-first"}, "alice@example.com", "bob@example.com"},
+	} {
+		_, out, _ := a.run(t, "", c.args...)
+		var doc struct {
+			Accounts []struct {
+				Email    string `json:"email"`
+				UsableAt string `json:"usableAt"`
+			} `json:"accounts"`
+		}
+		must(t, json.Unmarshal([]byte(out), &doc))
+		for _, x := range doc.Accounts {
+			if want := map[bool]string{true: "2026-10-26T15:00:00Z"}[x.Email == c.last]; x.UsableAt != want {
+				t.Errorf("%v: %s usableAt %q, want %q", c.args, x.Email, x.UsableAt, want)
+			}
+		}
+		if doc.Accounts[0].Email != c.first {
+			t.Errorf("%v: first is %s", c.args, doc.Accounts[0].Email)
+		}
+	}
+	if code, _, errs := a.run(t, "", "status", "--usable-first"); code != failed || !strings.Contains(errs, "--usable-first") {
+		t.Errorf("status --usable-first: %d %q", code, errs)
+	}
+}
+
+// Unknown ones last: a reading too old to decide on is unknown, not usable.
+func TestUsableFirstOrder(t *testing.T) {
+	now := t0
+	at := func(d time.Duration) []account.Limit {
+		return []account.Limit{{Kind: "session", Percent: 100, ResetsAt: now.Add(d)}}
+	}
+	ok := []account.Limit{{Kind: "session", Percent: 10}}
+	mk := func(email string, l []account.Limit, read time.Duration) account.Account {
+		return account.Account{Email: email, Limits: l, ReadAt: now.Add(-read)}
+	}
+	accts := []account.Account{
+		mk("unknown@x", nil, 0), mk("later@x", at(5*time.Hour), 0), mk("stale@x", ok, 3*time.Hour),
+		mk("noend@x", []account.Limit{{Kind: "session", Percent: 100}}, 0), mk("soon@x", at(time.Hour), 0), mk("usable@x", ok, 0), mk("usable2@x", ok, 0),
+	}
+	sortUsableFirst(accts, account.Auto{}, now)
+	var got []string
+	for _, a := range accts {
+		got = append(got, a.Email)
+	}
+	if want := "usable@x usable2@x soon@x later@x noend@x unknown@x stale@x"; strings.Join(got, " ") != want {
+		t.Errorf("order %v", got)
+	}
+}

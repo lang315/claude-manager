@@ -358,13 +358,38 @@ func TestNextDelay(t *testing.T) {
 		{"blocked until the earliest reset and a minute", true, []account.Account{spent(20 * min), spent(8 * min)}, 0.5, min, 9 * min},
 		{"blocked, soon: at least the interval", true, []account.Account{spent(30 * time.Second)}, 0.5, 2 * min, 2 * min},
 		{"blocked, far: ten minutes", true, []account.Account{spent(3 * 60 * min)}, 0.5, min, 10 * min},
-		{"blocked, latest window of an account", true, []account.Account{{Limits: []account.Limit{{Percent: 100, ResetsAt: t0.Add(5 * min)}, {Percent: 100, ResetsAt: t0.Add(30 * min)}}}}, 0.5, min, 10 * min},
-		{"blocked, a reset unknown", true, []account.Account{spent(8 * min), {Limits: []account.Limit{{Percent: 100}}}}, 0.5, min, 5 * min},
+		{"blocked, latest window of an account", true, []account.Account{{Limits: []account.Limit{{Kind: "session", Percent: 100, ResetsAt: t0.Add(5 * min)}, {Kind: "weekly_all", Percent: 100, ResetsAt: t0.Add(30 * min)}}}}, 0.5, min, 10 * min},
+		{"blocked, a reset unknown", true, []account.Account{spent(8 * min), {Limits: []account.Limit{{Kind: "session", Percent: 100}}}}, 0.5, min, 5 * min},
 		{"blocked, already past reset: unprovable", true, []account.Account{spent(0)}, 0.5, min, 5 * min},
 		{"blocked, none known", true, nil, 0.5, min, 5 * min},
 		{"blocked, none known, interval longer", true, nil, 0.5, 8 * min, 8 * min},
 	} {
-		if got := nextDelay(c.interval, c.blocked, false, c.accts, t0, c.rnd); got != c.want {
+		if got := nextDelay(c.interval, c.blocked, false, c.accts, account.Auto{}, t0, c.rnd); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The wait for a recovery goes by the windows auto-switch weighs
+// (account.FreesUp): a spent per-model window counts only when --model
+// names it, and a full window already past its reset is a recovery that
+// can't be proven, as a spent one with no reset.
+func TestNextDelayWindowsAutoWeighs(t *testing.T) {
+	min := time.Minute
+	week := account.Account{Limits: []account.Limit{{Kind: "weekly_all", Percent: 100, ResetsAt: t0.Add(20 * min)}}}
+	fable := account.Account{Limits: []account.Limit{{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: t0.Add(8 * min)}}}
+	passed := account.Account{Limits: []account.Limit{{Kind: "session", Percent: 100, ResetsAt: t0.Add(-min)}}}
+	for _, c := range []struct {
+		name  string
+		auto  account.Auto
+		accts []account.Account
+		want  time.Duration
+	}{
+		{"Fable not weighed", account.Auto{}, []account.Account{week, fable}, 10 * min},
+		{"Fable weighed", account.Auto{Model: "Fable"}, []account.Account{week, fable}, 9 * min},
+		{"a spent window already past: unprovable", account.Auto{}, []account.Account{week, passed}, 5 * min},
+	} {
+		if got := nextDelay(min, true, false, c.accts, c.auto, t0, 0.5); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -402,7 +427,7 @@ func TestNextDelayHoldAndPlan(t *testing.T) {
 		{"no account in use: the wait stands", false, false, []account.Account{{NextPoll: t0.Add(s)}}, 100 * s, 100 * s},
 		{"a wait under the floor is never raised", false, false, inUse(5 * s), 15 * s, 15 * s},
 	} {
-		if got := nextDelay(c.interval, c.blocked, c.held, c.accts, t0, 0.5); got != c.want {
+		if got := nextDelay(c.interval, c.blocked, c.held, c.accts, account.Auto{}, t0, 0.5); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}

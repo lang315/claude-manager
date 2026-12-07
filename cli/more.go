@@ -127,7 +127,7 @@ func (c *cmd) autoLoop(ctx context.Context, dry, asJSON bool) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-after(nextDelay(s.Every(), code == blocked, c.held && code == nothing, accts, c.b.Now(), jitter())):
+		case <-after(nextDelay(s.Every(), code == blocked, c.held && code == nothing, accts, s, c.b.Now(), jitter())):
 		}
 	}
 	return nil
@@ -138,8 +138,9 @@ func (c *cmd) autoLoop(ctx context.Context, dry, asJSON bool) error {
 // account is spent, until the earliest recovery and a minute (at least the
 // interval, at most 10 minutes), 5 minutes when none is known. An idle hold
 // crawls at 5 minutes (at least the interval); a normal wait is shortened to
-// the account in use's next poll, as _respect_poll_plan.
-func nextDelay(interval time.Duration, blocked, held bool, accts []account.Account, now time.Time, rnd float64) time.Duration {
+// the account in use's next poll, as _respect_poll_plan. An account's recovery
+// is account.FreesUp's, over the windows auto-switch weighs.
+func nextDelay(interval time.Duration, blocked, held bool, accts []account.Account, s account.Auto, now time.Time, rnd float64) time.Duration {
 	if held { // _next_delay: NO_ACTION in an idle hold crawls
 		return max(interval, 5*time.Minute)
 	}
@@ -157,19 +158,15 @@ func nextDelay(interval time.Duration, blocked, held bool, accts []account.Accou
 	}
 	var earliest time.Time
 	for _, a := range accts {
-		var usable time.Time // when it is usable again: the latest reset of its spent windows
-		for _, l := range a.Limits {
-			if l.Percent >= 100 && l.ResetsAt.After(usable) {
-				usable = l.ResetsAt
-			}
-		}
-		spent := slices.ContainsFunc(a.Limits, func(l account.Limit) bool { return l.Percent >= 100 })
+		av := account.FreesUp(a, s, now) // when it is usable again: the latest reset of its spent windows
 		switch {
-		case !spent:
-		case !usable.After(now): // its recovery can't be proven: don't oversleep
-			return max(interval, 5*time.Minute)
-		case earliest.IsZero() || usable.Before(earliest):
-			earliest = usable
+		case av.State == account.Blocked && !av.At.IsZero():
+			if earliest.IsZero() || av.At.Before(earliest) {
+				earliest = av.At
+			}
+		case av.State == account.Blocked, // no reset to go by
+			slices.ContainsFunc(a.Limits, func(l account.Limit) bool { return l.Percent >= 100 && l.Passed(now) }):
+			return max(interval, 5*time.Minute) // its recovery can't be proven: don't oversleep
 		}
 	}
 	if earliest.IsZero() {
