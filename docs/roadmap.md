@@ -163,6 +163,7 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 | README "JSON output" | 9: `list`, `status`, `switch` take `--json` (cswap's schema 1); `auto --once --json` prints one event |
 | A window past its reset shows `?` and its reset clock; a reading that failed to refresh is headed "last read X ago (why)" | `list`, `status`, the menu bar title, rows and tooltip, the icon (an empty bar) and the Limits page (`Limit.Passed`); `--json` is unchanged, as cswap's |
 | `list --usable-first`, `usableAt` in `list --json` | `claude-manager list --usable-first`: usable now first, then those at a limit by when they free up (header "usable in 40m"), then unknown; `account.FreesUp` also times the auto loop's wait for a recovery |
+| `rc` / `remote-control [NUM|EMAIL] [NAME]` | `claude-manager rc`: `run` with `remote-control` before the arguments for claude; NAME or `-n`, `-c` (`--continue`), `-w` (`--spawn worktree`), other options forwarded as typed |
 | README "Tips", "Data locations", "Uninstall" | 10: `docs/accounts.md`, for this app |
 
 ## v3 — editing configuration

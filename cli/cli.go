@@ -37,7 +37,7 @@ const (
 
 // Commands are the commands Run knows; main opens the app for anything
 // else.
-var Commands = []string{"list", "status", "switch", "auto", "add-token", "remove", "purge", "export", "import", "import-usage", "run", "alias", "map", "unmap", "move", "swap", "unclaimed", "add", "disable", "enable", "threshold", "priority", "menubar", "history", "config", "upgrade", "version", "--version", "help", "-h", "--help"}
+var Commands = []string{"list", "status", "switch", "auto", "add-token", "remove", "purge", "export", "import", "import-usage", "run", "rc", "remote-control", "alias", "map", "unmap", "move", "swap", "unclaimed", "add", "disable", "enable", "threshold", "priority", "menubar", "history", "config", "upgrade", "version", "--version", "help", "-h", "--help"}
 
 // verbAliases are cswap's other names for commands.
 var verbAliases = map[string]string{"ls": "list", "rm": "remove", "update": "upgrade"}
@@ -60,6 +60,14 @@ func Run(ctx context.Context, args []string, b *account.Book, in io.Reader, out,
 	if len(args) == 0 || !slices.Contains(Commands, args[0]) {
 		fmt.Fprintln(errs, usage)
 		return failed
+	}
+	if args[0] == "rc" || args[0] == "remote-control" {
+		runArgs, err := remoteControl(args[1:])
+		if err != nil {
+			fmt.Fprintln(errs, err)
+			return failed
+		}
+		args = append([]string{"run"}, runArgs...)
 	}
 	c := &cmd{b: b, in: in, out: out, errs: errs}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -330,6 +338,7 @@ const usage = `claude-manager <command> [flags]
   list --token-status              where each login is and when it lapses
   list --usable-first              usable accounts first, then those at a limit by when they free up
   run <account> [folder] -- <claude args>
+  rc [<account>] [name] [-n NAME] [-c] [-w]   Remote Control as an account: run with remote-control first
   export - | import -              to stdout, from stdin
   menubar [--install-service | --uninstall-service | --service-status | --auto-switch | --no-auto-switch]
   tui | watch | menubar [--foreground]   open the app
@@ -360,6 +369,67 @@ func reorder(args []string) []string {
 		}
 	}
 	return append(append(flags, "--"), rest...) // its own end of flags, so a -- for claude stays
+}
+
+// remoteControl is claude-swap's rc: the arguments of the run that puts
+// remote-control before what goes to claude. NAME (or -n), -c and -w stand
+// for claude's --name, --continue and --spawn worktree; run's own flags stay
+// run's; any other option is claude's, as typed, with what follows it, so
+// the account and the name come first.
+func remoteControl(args []string) ([]string, error) {
+	tail := []string(nil)
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, tail = args[:i], args[i+1:]
+	}
+	var runFlags, rest []string
+	var name *string
+	var cont, worktree bool
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-n" || a == "--name":
+			if i+1 == len(args) {
+				return nil, fmt.Errorf("%s takes a name", a)
+			}
+			name, i = &args[i+1], i+1
+		case strings.HasPrefix(a, "--name="):
+			v := strings.TrimPrefix(a, "--name=")
+			name = &v
+		case a == "-c" || a == "--continue":
+			cont = true
+		case a == "-w" || a == "--worktree":
+			worktree = true
+		case slices.Contains([]string{"--no-share", "--no-share-history", "--share-history", "--require-session", "--debug"}, a):
+			runFlags = append(runFlags, a)
+		default:
+			rest = append(rest, a)
+		}
+	}
+	// In front of the first forwarded option: the account, then the name.
+	first := slices.IndexFunc(rest, func(a string) bool { return strings.HasPrefix(a, "-") })
+	if first < 0 {
+		first = len(rest)
+	}
+	pos, forwarded := rest[:first], rest[first:]
+	switch {
+	case len(pos) > 2:
+		return nil, fmt.Errorf("unexpected argument: %s", pos[2])
+	case len(pos) == 2 && name != nil:
+		return nil, errors.New("the name is given twice: as NAME and with -n/--name")
+	case len(pos) == 2:
+		name = &pos[1]
+	}
+	out := append(runFlags, pos[:min(1, len(pos))]...)
+	out = append(out, "--", "remote-control")
+	if name != nil {
+		out = append(out, "--name", *name)
+	}
+	if cont {
+		out = append(out, "--continue")
+	}
+	if worktree {
+		out = append(out, "--spawn", "worktree")
+	}
+	return append(append(out, forwarded...), tail...), nil
 }
 
 func takesValue(f string) bool {

@@ -458,3 +458,54 @@ func TestPurgeWarnsOfParkedTranscripts(t *testing.T) {
 		t.Errorf("prompt: %q", out)
 	}
 }
+
+// claude-swap d276cdb: rc and remote-control are run with remote-control in
+// front of what goes to claude: NAME or -n, -c and -w as shortcuts, and any
+// other option forwarded as typed.
+func TestRemoteControl(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want []string
+		fail string
+	}{
+		{[]string{"rc", "bob@example.com"}, []string{"remote-control"}, ""},
+		{[]string{"rc", "bob@example.com", "laptop", "-w", "-c"}, []string{"remote-control", "--name", "laptop", "--continue", "--spawn", "worktree"}, ""},
+		{[]string{"remote-control", "-n", "laptop", "bob@example.com", "--worktree", "--continue"}, []string{"remote-control", "--name", "laptop", "--continue", "--spawn", "worktree"}, ""},
+		{[]string{"rc", "bob@example.com", "--name=x"}, []string{"remote-control", "--name", "x"}, ""},
+		{[]string{"rc", "bob@example.com", "--capacity", "4", "-w"}, []string{"remote-control", "--spawn", "worktree", "--capacity", "4"}, ""},
+		{[]string{"rc", "bob@example.com", "laptop", "--", "-d", "api"}, []string{"remote-control", "--name", "laptop", "-d", "api"}, ""},
+		{[]string{"rc", "bob@example.com", "--no-share", "--", "--x"}, []string{"remote-control", "--x"}, ""},
+		{[]string{"rc", "bob@example.com", "laptop", "-n", "again"}, nil, "the name is given twice"},
+		{[]string{"rc", "bob@example.com", "laptop", "extra"}, nil, "unexpected argument: extra"},
+		{[]string{"rc", "bob@example.com", "-n"}, nil, "-n takes a name"},
+	} {
+		a := newApp(t)
+		var got []string
+		a.b.Launch = func(f, p string, args ...string) error { got = args; return nil }
+		a.b.Running = func(string) (bool, error) { return false, nil }
+		code, out, errs := a.run(t, "", c.args...)
+		switch {
+		case c.fail != "" && (code != failed || !strings.Contains(errs, c.fail) || got != nil):
+			t.Errorf("%v: %d %q %q", c.args, code, errs, got)
+		case c.fail == "" && (code != ok || !slices.Equal(got, c.want) || !strings.Contains(out, "as bob@example.com")):
+			t.Errorf("%v: %d %q %q, want %q", c.args, code, errs, got, c.want)
+		}
+	}
+}
+
+// With no account named, rc goes by the folder's mapping, as run does; a
+// lone argument is the account, so the name takes -n.
+func TestRemoteControlMapped(t *testing.T) {
+	a := newApp(t)
+	dir := t.TempDir()
+	if code, _, errs := a.run(t, "", "map", "bob@example.com", dir); code != ok {
+		t.Fatalf("map: %d %s", code, errs)
+	}
+	t.Chdir(dir)
+	var got []string
+	a.b.Launch = func(f, p string, args ...string) error { got = args; return nil }
+	a.b.Running = func(string) (bool, error) { return false, nil }
+	if code, out, errs := a.run(t, "", "rc", "-n", "laptop"); code != ok || !strings.Contains(out, "as bob@example.com") || !slices.Equal(got, []string{"remote-control", "--name", "laptop"}) {
+		t.Errorf("rc -n: %d %q %q %q", code, out, errs, got)
+	}
+}
