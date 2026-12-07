@@ -116,5 +116,5 @@ func (b *Book) readToken(ctx context.Context, a *Account, now time.Time) ([]Limi
 	if err != nil {
 		return nil, ErrInvalidGrant
 	}
-	return b.API.Probe(ctx, l.AccessToken, now)
+	return b.API.Probe(ctx, l.AccessToken, now, b.settings().FableProbe, a.Limits)
 }

@@ -585,3 +585,28 @@ func TestLoginRefusals(t *testing.T) {
 		t.Errorf("cancel: %d %q", code, out)
 	}
 }
+
+// claude-swap fa6c4cb: a Fable window kept spent carries its "ask again
+// after" through list --json, and config says the Fable probe does nothing
+// until the header probe is on.
+func TestFableProbeCLI(t *testing.T) {
+	a := newApp(t)
+	file := filepath.Join(t.TempDir(), "list.json")
+	must(t, os.WriteFile(file, []byte(`{"schemaVersion":1,"accounts":[{"email":"bob@example.com","organizationUuid":"org","usageStatus":"ok","usageAgeSeconds":1,`+
+		`"usage":{"fiveHour":{"pct":4},"scoped":[{"name":"Fable","pct":100,"resetsAt":"2026-10-30T00:00:00Z","probeAfter":"2026-10-28T00:00:00Z"}]}}]}`), 0o600))
+	if code, out, _ := a.run(t, "", "import-usage", file); code != ok {
+		t.Fatalf("import: %d %s", code, out)
+	}
+	_, out, _ := a.run(t, "", "list", "--json")
+	if !strings.Contains(out, `"probeAfter": "2026-10-28T00:00:00Z"`) && !strings.Contains(out, `"probeAfter":"2026-10-28T00:00:00Z"`) {
+		t.Errorf("list --json: %s", out)
+	}
+	code, out, errs := a.run(t, "", "config", "set", "usage.fableProbe", "true")
+	if code != ok || out != "usage.fableProbe = true\n" || !strings.Contains(errs, "usage.fableProbe does nothing until usage.headerProbe is true") {
+		t.Errorf("hint: %d %q %q", code, out, errs)
+	}
+	a.run(t, "", "config", "set", "usage.headerProbe", "true")
+	if _, _, errs := a.run(t, "", "config", "set", "usage.fableProbe", "true"); errs != "" {
+		t.Errorf("hint with the header probe on: %q", errs)
+	}
+}

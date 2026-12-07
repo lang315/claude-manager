@@ -13,13 +13,13 @@ import (
 type tokenUI struct {
 	open         bool
 	token, email string
-	probe        bool
+	probe, fable bool
 	slot         float64 // 0 for the next free one
 	overwrite    bool    // the slot is taken: asking before moving its account
 }
 
 func (l *limits) startToken() {
-	l.token = tokenUI{open: true, probe: l.auto.s.Probe}
+	l.token = tokenUI{open: true, probe: l.auto.s.Probe, fable: l.auto.s.FableProbe}
 }
 
 func (l *limits) tokenDialog(c *ui.Context, a *App) {
@@ -35,7 +35,9 @@ func (l *limits) tokenDialog(c *ui.Context, a *App) {
 				ui.NumberInput(c, &u.slot, 0, 99, 1)
 			})
 			ui.Checkbox(c, &u.probe, "Read setup-token usage")
-			ui.Text(c, "Anthropic's usage endpoint doesn't answer a setup-token: this reads its limits from 1-token requests, a Haiku one and a Fable one, each time it is read. Each is a real request on the account.").FontSize(12).Wrap()
+			ui.Text(c, "Anthropic's usage endpoint doesn't answer a setup-token: this reads its limits from a 1-token Haiku request each time it is read. It is a real request on the account.").FontSize(12).Wrap()
+			ui.Checkbox(c, &u.fable, "Also read Fable usage").Disabled(!u.probe)
+			ui.Text(c, "Fable's weekly limit comes only on a Fable answer, so this sends a 1-token Fable request too, which uses Fable quota. It stops once that limit is used up, until it resets.").FontSize(12).Wrap()
 			ui.Row(c).Gap(8).Children(func() {
 				ui.Spacer(c)
 				if ui.Button(c, "Cancel").Clicked() {
@@ -58,7 +60,7 @@ func (l *limits) tokenDialog(c *ui.Context, a *App) {
 
 func (l *limits) addToken(a *App) {
 	u := &l.token
-	token, email, probe, slot := u.token, u.email, u.probe, int(u.slot)
+	token, email, probe, fable, slot := u.token, u.email, u.probe, u.fable, int(u.slot)
 	u.open, u.token = false, ""
 	a.Go(func() {
 		var err error
@@ -75,8 +77,8 @@ func (l *limits) addToken(a *App) {
 			}
 		}
 		if err == nil {
-			if s, serr := a.Accounts.AutoSettings(); serr == nil && s.Probe != probe {
-				s.Probe = probe
+			if s, serr := a.Accounts.AutoSettings(); serr == nil && (s.Probe != probe || s.FableProbe != fable) {
+				s.Probe, s.FableProbe = probe, fable
 				err = a.Accounts.SetAuto(s)
 			}
 		}

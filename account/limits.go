@@ -23,6 +23,10 @@ type Limit struct {
 	// Refused: the header probe's 429 rejecting the account, read as 100%
 	// until ResetsAt (claude-swap's "rejected (!)" row).
 	Refused bool `json:"refused,omitempty"`
+	// ProbeAfter: the Fable probe read this window as spent and asks again
+	// no sooner (claude-swap's probe_after), kept with the reading and in a
+	// readings file.
+	ProbeAfter time.Time `json:"probeAfter,omitzero"`
 
 	Used     float64 `json:"used,omitempty"`
 	Cap      float64 `json:"cap,omitempty"`

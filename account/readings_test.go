@@ -166,3 +166,25 @@ func TestIsReadings(t *testing.T) {
 		t.Error("IsReadings")
 	}
 }
+
+// claude-swap fa6c4cb: a Fable window the probe read as spent keeps its
+// "ask again after" through a readings file, and a bad one is refused.
+func TestImportUsageProbeAfter(t *testing.T) {
+	b, _, _, _ := newBook(t, newAnthropic())
+	_, err := b.AddToken(tokA, "ci@example.com")
+	must(t, err)
+	row := func(after string) string {
+		return `{"email":"ci@example.com","organizationUuid":"","usageStatus":"ok","usageAgeSeconds":5,"usage":{"fiveHour":{"pct":3},` +
+			`"scoped":[{"name":"Fable","pct":100,"resetsAt":"2026-10-30T00:00:00Z"` + after + `}]}}`
+	}
+	if _, err := b.ImportUsage(readings(t, row(`,"probeAfter":"nope"`)), -1); err == nil || !strings.Contains(err.Error(), "probeAfter") {
+		t.Errorf("bad probeAfter: %v", err)
+	}
+	_, err = b.ImportUsage(readings(t, row(`,"probeAfter":"2026-10-28T00:00:00Z"`)), -1)
+	must(t, err)
+	got, _ := b.Blocks()
+	l := blockOf(t, got, "ci@example.com").Limits
+	if len(l) != 2 || !l[1].ProbeAfter.Equal(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("limits %+v", l)
+	}
+}

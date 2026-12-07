@@ -55,20 +55,23 @@ func TestProbe(t *testing.T) {
 	reset := t0.Add(2 * time.Hour)
 	f.probe[tokA+" "+probeModel] = probeAnswer{headers: headers("0.42", "0.1", reset)}
 	f.probe[tokA+" claude-fable-5-1"] = probeAnswer{headers: map[string]string{"anthropic-ratelimit-unified-7d_oi-utilization": "0.5"}}
-	got, err := b.API.Probe(ctx, tokA, t0)
+	got, err := b.API.Probe(ctx, tokA, t0, true, nil)
 	must(t, err)
 	want := []Limit{{Kind: "session", Percent: 42, ResetsAt: reset}, {Kind: "weekly_all", Percent: 10, ResetsAt: reset}, {Kind: "weekly_scoped", Scope: "Fable", Percent: 50}}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %+v", got)
 	}
-	f.probe[tokA+" claude-fable-5-1"] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected", "Retry-After": "60"}}
-	got, _ = b.API.Probe(ctx, tokA, t0)
-	if got[2] != (Limit{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: t0.Add(time.Minute), Refused: true}) {
+	// claude-swap fa6c4cb: a refusal's Retry-After moves only when Fable is
+	// asked again; the window ends at its own reset.
+	fableReset := strconv.FormatInt(t0.Add(48*time.Hour).Unix(), 10)
+	f.probe[tokA+" claude-fable-5-1"] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected", "Retry-After": "60", "anthropic-ratelimit-unified-7d_oi-reset": fableReset}}
+	got, _ = b.API.Probe(ctx, tokA, t0, true, nil)
+	if got[2] != (Limit{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: t0.Add(48 * time.Hour), ProbeAfter: t0.Add(time.Minute), Refused: true}) {
 		t.Errorf("refused Fable: %+v", got)
 	}
 	f.probe[tokA+" "+probeModel] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1793016000"}}
 	f.took()
-	got, _ = b.API.Probe(ctx, tokA, t0)
+	got, _ = b.API.Probe(ctx, tokA, t0, true, nil)
 	if len(got) != 1 || got[0].Percent != 100 || got[0].ResetsAt.Unix() != 1793016000 || !got[0].Refused || got[0].Label() != "Session (5h) · refused" {
 		t.Errorf("refused: %+v", got)
 	}
@@ -76,15 +79,15 @@ func TestProbe(t *testing.T) {
 		t.Errorf("probed further after a refusal: %v", c)
 	}
 	f.probe[tokA+" "+probeModel] = probeAnswer{status: 429}
-	if _, err := b.API.Probe(ctx, tokA, t0); !errors.As(err, new(*RateLimited)) {
+	if _, err := b.API.Probe(ctx, tokA, t0, true, nil); !errors.As(err, new(*RateLimited)) {
 		t.Errorf("bare 429: %v", err)
 	}
-	if _, err := b.API.Probe(ctx, "other", t0); !errors.Is(err, ErrUnauthorized) {
+	if _, err := b.API.Probe(ctx, "other", t0, true, nil); !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("401: %v", err)
 	}
 	f.probe[tokA+" "+probeModel] = probeAnswer{headers: map[string]string{"anthropic-ratelimit-unified-5h-utilization": "-0.1"}}
 	delete(f.probe, tokA+" claude-fable-5-1")
-	if _, err := b.API.Probe(ctx, tokA, t0); err == nil {
+	if _, err := b.API.Probe(ctx, tokA, t0, true, nil); err == nil {
 		t.Error("no usable window read as a reading")
 	}
 }
@@ -265,5 +268,178 @@ func TestAutoHoldsOnAnUnprobedToken(t *testing.T) {
 	}
 	if len(told) != 1 || !strings.Contains(told[0], "b@token.local") {
 		t.Errorf("told %q, want the hold once", told)
+	}
+}
+
+// claude-swap fa6c4cb: the Fable request is the caller's to ask for, and is
+// not sent for a window known to be spent.
+func TestProbeFable(t *testing.T) {
+	b, _, _, f := switchBook(t)
+	main := headers("0.42", "0.1", t0.Add(2*time.Hour))
+	fable := tokA + " claude-fable-5-1"
+	reset := t0.Add(48 * time.Hour)
+	spent := map[string]string{"anthropic-ratelimit-unified-7d_oi-utilization": "0.3", "anthropic-ratelimit-unified-7d_oi-status": "rejected",
+		"anthropic-ratelimit-unified-7d_oi-reset": strconv.FormatInt(reset.Unix(), 10)}
+	f.probe[tokA+" "+probeModel] = probeAnswer{headers: main}
+	f.probe[fable] = probeAnswer{headers: map[string]string{"anthropic-ratelimit-unified-7d_oi-utilization": "0.5"}}
+	asked := func() bool {
+		for _, c := range f.took() {
+			if c == "probe "+fable {
+				return true
+			}
+		}
+		return false
+	}
+	fableOf := func(got []Limit) (Limit, bool) {
+		for _, l := range got {
+			if l.Scope == "Fable" {
+				return l, true
+			}
+		}
+		return Limit{}, false
+	}
+
+	f.took()
+	got, _ := b.API.Probe(ctx, tokA, t0, false, nil)
+	if _, ok := fableOf(got); ok || asked() {
+		t.Errorf("Fable asked with it off: %+v", got)
+	}
+
+	// A bucket marked spent by its own status, though served: 100%, to its
+	// own reset, and not asked again until then.
+	f.probe[fable] = probeAnswer{headers: spent}
+	got, _ = b.API.Probe(ctx, tokA, t0, true, nil)
+	if l, _ := fableOf(got); l != (Limit{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: reset, ProbeAfter: reset}) {
+		t.Errorf("spent: %+v", l)
+	}
+	l, _ := fableOf(got)
+	f.took()
+	got, _ = b.API.Probe(ctx, tokA, t0.Add(time.Hour), true, []Limit{l})
+	if k, ok := fableOf(got); !ok || k != l || asked() {
+		t.Errorf("paused: %+v", got)
+	}
+	got, _ = b.API.Probe(ctx, tokA, reset.Add(time.Second), true, []Limit{l})
+	if !asked() {
+		t.Error("asked no more once it reset")
+	}
+	// A pause is no longer than a week, so an imported one beyond it is no pause.
+	far := l
+	far.ProbeAfter, far.ResetsAt = t0.Add(30*24*time.Hour), t0.Add(30*24*time.Hour)
+	b.API.Probe(ctx, tokA, t0, true, []Limit{far})
+	if !asked() {
+		t.Error("paused for longer than a week")
+	}
+
+	// A refusal that names another limit isn't Fable's.
+	f.probe[fable] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected",
+		"anthropic-ratelimit-unified-representative-claim": "five_hour", "Retry-After": "60", "anthropic-ratelimit-unified-7d_oi-utilization": "0.3"}}
+	got, _ = b.API.Probe(ctx, tokA, t0, true, nil)
+	if l, _ := fableOf(got); l.Percent != 30 || !l.ProbeAfter.IsZero() || l.Refused {
+		t.Errorf("another limit's refusal: %+v", l)
+	}
+	f.probe[fable] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-representative-claim": "five_hour"}}
+	if got, _ = b.API.Probe(ctx, tokA, t0, true, nil); len(got) != 2 {
+		t.Errorf("another limit's refusal, no figure: %+v", got)
+	}
+	// Its own claim, or none, is.
+	f.probe[fable] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected",
+		"anthropic-ratelimit-unified-representative-claim": "seven_day_overage_included", "anthropic-ratelimit-unified-reset": strconv.FormatInt(reset.Unix(), 10)}}
+	got, _ = b.API.Probe(ctx, tokA, t0, true, nil)
+	if l, _ := fableOf(got); l != (Limit{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: reset, ProbeAfter: reset, Refused: true}) {
+		t.Errorf("own claim, the unified reset: %+v", l)
+	}
+
+	// No reset and no Retry-After: an hour. A Retry-After past a week: a week.
+	f.probe[fable] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected"}}
+	got, _ = b.API.Probe(ctx, tokA, t0, true, nil)
+	if l, _ := fableOf(got); !l.ProbeAfter.Equal(t0.Add(time.Hour)) || !l.ResetsAt.IsZero() {
+		t.Errorf("no reset: %+v", l)
+	}
+	f.probe[fable] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected", "Retry-After": strconv.Itoa(30 * 86400)}}
+	got, _ = b.API.Probe(ctx, tokA, t0, true, nil)
+	if l, _ := fableOf(got); !l.ProbeAfter.Equal(t0.Add(7 * 24 * time.Hour)) {
+		t.Errorf("a month: %+v", l)
+	}
+
+	// A main probe that was refused, or served and rejected, has Fable not
+	// asked; a paused row is still kept.
+	f.probe[fable] = probeAnswer{headers: spent}
+	f.probe[tokA+" "+probeModel] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1793016000"}}
+	f.took()
+	got, _ = b.API.Probe(ctx, tokA, t0, true, []Limit{l0(reset)})
+	if asked() || len(got) != 2 || got[1].Scope != "Fable" || got[1].ProbeAfter.IsZero() {
+		t.Errorf("main refused: %+v", got)
+	}
+	served := map[string]string{"anthropic-ratelimit-unified-status": "rejected"}
+	for k, v := range main {
+		served[k] = v
+	}
+	f.probe[tokA+" "+probeModel] = probeAnswer{headers: served}
+	f.took()
+	if got, _ = b.API.Probe(ctx, tokA, t0, true, nil); asked() || len(got) != 2 {
+		t.Errorf("main served and rejected: %+v", got)
+	}
+}
+
+func l0(reset time.Time) Limit {
+	return Limit{Kind: "weekly_scoped", Scope: "Fable", Percent: 100, ResetsAt: reset, ProbeAfter: reset}
+}
+
+// The Fable request needs usage.fableProbe and usage.headerProbe both, and a
+// spent window it read is not asked about again by the next refresh.
+func TestRefreshFableProbe(t *testing.T) {
+	b, _, _, f := switchBook(t)
+	f.usage["alice-at"], f.usage["bob-at"] = 10, 10
+	_, err := b.AddToken(tokA, "ci@example.com")
+	must(t, err)
+	reset := t0.Add(48 * time.Hour)
+	fable := "probe " + tokA + " claude-fable-5-1"
+	f.probe[tokA+" "+probeModel] = probeAnswer{headers: headers("0.3", "0.2", t0.Add(time.Hour))}
+	f.probe[tokA+" claude-fable-5-1"] = probeAnswer{status: 429, headers: map[string]string{"anthropic-ratelimit-unified-status": "rejected",
+		"anthropic-ratelimit-unified-7d_oi-reset": strconv.FormatInt(reset.Unix(), 10)}}
+	asked := func() bool { return slices.Contains(f.took(), fable) }
+	fableRow := func() (Limit, bool) {
+		got, _ := b.Blocks()
+		for _, l := range blockOf(t, got, "ci@example.com").Limits {
+			if l.Scope == "Fable" {
+				return l, true
+			}
+		}
+		return Limit{}, false
+	}
+
+	must(t, b.Set("usage.fableProbe", "true")) // headerProbe still off: nothing is asked
+	b.Refresh(ctx, true)
+	if asked() {
+		t.Error("asked with the header probe off")
+	}
+	must(t, b.Set("usage.headerProbe", "true"))
+	must(t, b.Set("usage.fableProbe", "false"))
+	f.took()
+	b.Refresh(ctx, true)
+	if asked() {
+		t.Error("asked with the Fable probe off")
+	}
+	if _, ok := fableRow(); ok {
+		t.Error("a Fable row with the probe off")
+	}
+	must(t, b.Set("usage.fableProbe", "true"))
+	b.Refresh(ctx, true)
+	if !asked() {
+		t.Error("not asked with both on")
+	}
+	if l, ok := fableRow(); !ok || l.Percent != 100 || !l.ProbeAfter.Equal(reset) {
+		t.Errorf("on: %+v", l)
+	}
+	b.Refresh(ctx, true)
+	if asked() {
+		t.Error("asked again while spent")
+	}
+	if _, ok := fableRow(); !ok {
+		t.Error("the spent row was dropped")
+	}
+	again := &Book{Dir: b.Dir, Vault: b.Vault, Now: b.Now, API: b.API}
+	if got, _ := again.Blocks(); !slices.ContainsFunc(blockOf(t, got, "ci@example.com").Limits, func(l Limit) bool { return l.ProbeAfter.Equal(reset) }) {
+		t.Error("the pause isn't kept")
 	}
 }

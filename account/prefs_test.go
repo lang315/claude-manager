@@ -18,7 +18,7 @@ func TestSettings(t *testing.T) {
 		"autoswitch.cooldownSeconds": "0", "autoswitch.hysteresisPct": "5", "autoswitch.strategy": WeeklyFirst,
 		"autoswitch.includeApiKeyAccounts": "true", "autoswitch.unhealthyTicks": "5", "autoswitch.model": "Fable",
 		"autoswitch.enabled": "true", "ui.theme": "dark", "run.shareHistory": "false", "updates.check": "false",
-		"usage.headerProbe": "true", "menubar.showAccountName": "false", "menubar.titleScoped": "yes",
+		"usage.headerProbe": "true", "usage.fableProbe": "true", "menubar.showAccountName": "false", "menubar.titleScoped": "yes",
 		"ui.keepDisplay": "true", "ui.orgTag": "off",
 	} {
 		must(t, b.Set(key, v))
@@ -31,7 +31,7 @@ func TestSettings(t *testing.T) {
 	}
 	if got["autoswitch.threshold"] != "80" || got["autoswitch.weeklyThreshold"] != "97" || got["autoswitch.intervalSeconds"] != "30" ||
 		got["autoswitch.cooldownSeconds"] != "0" || got["autoswitch.strategy"] != WeeklyFirst || got["autoswitch.unhealthyTicks"] != "5" ||
-		got["ui.theme"] != "dark" || got["run.shareHistory"] != "false" || got["updates.check"] != "false" || got["usage.headerProbe"] != "true" ||
+		got["ui.theme"] != "dark" || got["run.shareHistory"] != "false" || got["updates.check"] != "false" || got["usage.headerProbe"] != "true" || got["usage.fableProbe"] != "true" ||
 		got["autoswitch.enabled"] != "true" || got["autoswitch.includeApiKeyAccounts"] != "true" || got["autoswitch.model"] != "Fable" || got["autoswitch.hysteresisPct"] != "5" ||
 		got["menubar.showAccountName"] != "false" || got["menubar.titleScoped"] != "true" || got["ui.keepDisplay"] != "true" || got["ui.orgTag"] != "off" {
 		t.Errorf("settings %v", got)

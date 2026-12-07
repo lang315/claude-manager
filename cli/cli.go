@@ -486,12 +486,15 @@ func find(accts []account.Account, name string) (account.Account, error) {
 
 // window is a usage window in cswap's list --json.
 type window struct {
-	Pct      float64  `json:"pct"`
-	ResetsAt string   `json:"resetsAt,omitempty"`
-	Name     string   `json:"name,omitempty"`
-	Used     *float64 `json:"used,omitempty"`
-	Limit    *float64 `json:"limit,omitempty"`
-	Currency string   `json:"currency,omitempty"`
+	Pct      float64 `json:"pct"`
+	ResetsAt string  `json:"resetsAt,omitempty"`
+	Name     string  `json:"name,omitempty"`
+	// ProbeAfter on a scoped window the header probe read as spent: when it
+	// asks again, which an importing machine keeps.
+	ProbeAfter string   `json:"probeAfter,omitempty"`
+	Used       *float64 `json:"used,omitempty"`
+	Limit      *float64 `json:"limit,omitempty"`
+	Currency   string   `json:"currency,omitempty"`
 	// Pace on weekly windows, as cswap's: expectedPct and aheadOfPace once
 	// a day into the week; the projections, for --json only.
 	Expected  *float64 `json:"expectedPct,omitempty"`
@@ -595,6 +598,7 @@ func usageOf(a account.Account) *usageJSON {
 			u.SevenDay = w
 		case "weekly_scoped":
 			w.Name = l.Scope
+			w.ProbeAfter = stamp(l.ProbeAfter)
 			u.Scoped = append(u.Scoped, *w)
 		case "extra_usage":
 			used, limit := l.Used, l.Cap
@@ -1227,6 +1231,11 @@ func (c *cmd) config(rest []string, asJSON bool) error {
 		all, _ = c.b.Settings()
 		if s, err := get(rest[1]); err == nil {
 			fmt.Fprintf(c.out, "%s = %s\n", s.Key, s.Value)
+		}
+		if fable, _ := get("usage.fableProbe"); strings.HasPrefix(rest[1], "usage.") && fable.Value == "true" {
+			if probe, _ := get("usage.headerProbe"); probe.Value != "true" { // the Fable request rides on the header probe's
+				fmt.Fprintln(c.errs, "usage.fableProbe does nothing until usage.headerProbe is true")
+			}
 		}
 	case "unset":
 		if len(rest) < 2 {
