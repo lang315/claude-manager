@@ -130,8 +130,9 @@ func (a *API) Profile(ctx context.Context, token string) (Profile, error) {
 		Tier: o.Tier, OrgType: o.OrgType, Status: o.Status, PlanName: o.PlanName}, nil
 }
 
-// renewTimeout is claude-swap's refresh timeout.
-const renewTimeout = 10 * time.Second
+// renewTimeout is what Claude Code gives its own refresh request (claude-swap's
+// 30 s): a grant is single-use, so giving up on a slow reply loses the successor.
+const renewTimeout = 30 * time.Second
 
 // Renew asks for fresh tokens for l, as Claude Code renews its own login,
 // and returns l with them. An answer without a refresh token keeps l's.

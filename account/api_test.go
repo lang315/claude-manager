@@ -218,7 +218,7 @@ func TestStoreNote(t *testing.T) {
 }
 
 // A renewal rotates the refresh token: one cut short by the reads' timeout
-// would spend it unseen. It gets claude-swap's 10 seconds.
+// would spend it unseen. It gets Claude Code's 30 seconds (claude-swap 8042fe0).
 func TestRenewOutwaitsReads(t *testing.T) {
 	a := apiOn(t, func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(150 * time.Millisecond)
@@ -241,5 +241,31 @@ func TestRenewWithoutRefreshToken(t *testing.T) {
 	})
 	if _, err := a.Renew(context.Background(), login("old", "", t0), t0); !errors.Is(err, ErrInvalidGrant) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+type deadlineSeer struct {
+	http.RoundTripper
+	left time.Duration
+}
+
+func (d *deadlineSeer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t, ok := r.Context().Deadline(); ok {
+		d.left = time.Until(t)
+	}
+	return d.RoundTripper.RoundTrip(r)
+}
+
+func TestRenewWaits30Seconds(t *testing.T) {
+	a := apiOn(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"access_token":"new","expires_in":60}`)
+	})
+	seer := &deadlineSeer{RoundTripper: http.DefaultTransport}
+	a.Client.Transport = seer
+	if _, err := a.Renew(context.Background(), login("old", "rt", t0), t0); err != nil {
+		t.Fatal(err)
+	}
+	if seer.left < 25*time.Second || seer.left > 30*time.Second {
+		t.Errorf("the request had %v to be answered", seer.left)
 	}
 }

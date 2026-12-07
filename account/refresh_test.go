@@ -98,15 +98,29 @@ func TestRefreshKeepsTheInUseNumbersWhenItsLoginLapses(t *testing.T) {
 	}
 }
 
-func TestRefreshRenewsAnAddedLoginFirst(t *testing.T) {
+// An idle login is renewed after the usage endpoint refuses it, not ahead of
+// its expiry (claude-swap 8042fe0): a refresh token is spent once it is sent,
+// so it isn't sent on a connection that has not yet failed a cheaper request.
+func TestRefreshRenewsAnAddedLoginOnlyWhenRefused(t *testing.T) {
 	f := newAnthropic()
+	f.usage["bob-1"] = 30
+	b, _, _, _ := newBook(t, f)
+	if _, err := b.keep(login("bob-1", "bob-rt", t0.Add(time.Minute)).Marshal(), bob, nil); err != nil {
+		t.Fatal(err)
+	}
+	b.Refresh(ctx, false)
+	if c := f.took(); slices.Contains(c, "renew bob-rt") {
+		t.Fatalf("renewed ahead of its expiry: %v", c)
+	}
+
+	f = newAnthropic()
 	f.usage["bob-2"], f.renewed["bob-rt"] = 30, "bob-2"
 	b, v, _, _ := newBook(t, f)
-	if _, err := b.keep(login("bob-1", "bob-rt", t0.Add(renewAhead-time.Second)).Marshal(), bob, nil); err != nil {
+	if _, err := b.keep(login("bob-1", "bob-rt", t0.Add(-time.Minute)).Marshal(), bob, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := b.Refresh(ctx, false)
-	if c := f.took(); !slices.Equal(c, []string{"renew bob-rt", "usage bob-2", "profile bob-2"}) { // its plan, every 6 hours
+	if c := f.took(); !slices.Equal(c, []string{"usage bob-1", "renew bob-rt", "usage bob-2", "profile bob-2"}) { // its plan, every 6 hours
 		t.Fatalf("calls %v", c)
 	}
 	blob, _ := v.Get(ParkService, "bob/org-b")

@@ -22,8 +22,7 @@ import (
 const LiveExpired = "Claude Code's sign-in has expired. Open Claude Code to renew it."
 
 const (
-	floor      = 3 * time.Minute // an account is read at most this often, unless forced
-	renewAhead = 5 * time.Minute // an added login is renewed this long before it lapses
+	floor = 3 * time.Minute // an account is read at most this often, unless forced
 )
 
 var errLiveExpired = errors.New(LiveExpired)
@@ -354,8 +353,8 @@ func (b *Book) due(a *Account, active, near bool) time.Time {
 	return due
 }
 
-// readOwn reads an added account's limits with its own login: renewed
-// first when it is about to lapse, and once more when Anthropic refuses it.
+// readOwn reads an added account's limits with its own login, renewed once
+// when Anthropic refuses it.
 func (b *Book) readOwn(ctx context.Context, a *Account, held string, now time.Time) ([]Limit, string, error) {
 	blob, err := b.savedLogin(a.Key())
 	if errors.Is(err, ErrNotFound) {
@@ -376,11 +375,9 @@ func (b *Book) readOwn(ctx context.Context, a *Account, held string, now time.Ti
 	if dead {
 		return nil, "", ErrInvalidGrant
 	}
-	if l.expiresBy(now.Add(renewAhead)) {
-		if l, err = b.renew(ctx, a, blob, l, held, now); err != nil {
-			return nil, "", err
-		}
-	}
+	// The usage read goes first even past the expiry (claude-swap's 8042fe0): a
+	// refresh token is spent once sent, so it isn't sent on a connection that
+	// has failed nothing cheaper; Anthropic answers an expired token 401.
 	limits, err := b.API.Usage(ctx, l.AccessToken)
 	if errors.Is(err, ErrUnauthorized) {
 		if l, err = b.renew(ctx, a, blob, l, held, now); err != nil {
