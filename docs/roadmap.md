@@ -164,6 +164,7 @@ subcommand of `cli.py` (`add`, `add-token`, `disable`, `enable`, `export`,
 | A window past its reset shows `?` and its reset clock; a reading that failed to refresh is headed "last read X ago (why)" | `list`, `status`, the menu bar title, rows and tooltip, the icon (an empty bar) and the Limits page (`Limit.Passed`); `--json` is unchanged, as cswap's |
 | `list --usable-first`, `usableAt` in `list --json` | `claude-manager list --usable-first`: usable now first, then those at a limit by when they free up (header "usable in 40m"), then unknown; `account.FreesUp` also times the auto loop's wait for a recovery |
 | `rc` / `remote-control [NUM|EMAIL] [NAME]` | `claude-manager rc`: `run` with `remote-control` before the arguments for claude; NAME or `-n`, `-c` (`--continue`), `-w` (`--spawn worktree`), other options forwarded as typed |
+| `ui.orgTag` (auto/on/off) | `claude-manager config set ui.orgTag`: the `[org]` tag in `list` and `status` shows only where another account shares the email (auto, the default), always (on) or never (off); `--json`, the ambiguity chooser and the Limits page are unchanged (`map` and the app print no tag) |
 | README "Tips", "Data locations", "Uninstall" | 10: `docs/accounts.md`, for this app |
 
 ## v3 — editing configuration

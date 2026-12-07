@@ -22,6 +22,7 @@ type Prefs struct {
 	NoTrayName     bool   `json:"noTrayName,omitempty"`     // leave the account name out of the menu bar title (claude-swap's show_account_name, on by default)
 	TrayScoped     bool   `json:"trayScoped,omitempty"`     // add each model's weekly limit to the menu bar title (claude-swap's title_scoped)
 	KeepDisplay    bool   `json:"keepDisplay,omitempty"`    // Keep Mac Awake keeps the display on too
+	OrgTag         string `json:"orgTag,omitempty"`         // the [org] tag in list and status: "auto" (only where an email is shared), "on" or "off"; "" is auto
 	// Stored names the settings explicitly set, whatever their value: a
 	// setting is set when its key is in cswap's settings file. nil is a file
 	// from before the record: set then means value != default.
@@ -69,6 +70,25 @@ func (p Prefs) TrayMode() string {
 	return cmp.Or(p.TrayTitle, "compact")
 }
 
+// OrgTagShown is claude-swap's org_tag_shown for ui.orgTag: whether a
+// listing draws email's [org] tag. auto, the default, only when another of
+// accts has the same email.
+func (p Prefs) OrgTagShown(email string, accts []Account) bool {
+	switch p.OrgTag {
+	case "on":
+		return true
+	case "off":
+		return false
+	}
+	n := 0
+	for _, a := range accts {
+		if a.Email == email {
+			n++
+		}
+	}
+	return n > 1
+}
+
 // storedAfter is the record of explicitly set keys after settings change from
 // (os, op) to (ns, np): every key whose value changed joins it. A file from
 // before the record starts from its non-default keys.
@@ -101,7 +121,7 @@ var settingKeys = []string{
 	"autoswitch.hysteresisPct", "autoswitch.strategy", "autoswitch.includeApiKeyAccounts", "autoswitch.unhealthyTicks",
 	"autoswitch.model", "autoswitch.enabled", "ui.theme", "run.shareHistory", "updates.check", "usage.headerProbe",
 	"menubar.title", "menubar.refreshSeconds", "menubar.showAccountName", "menubar.titleScoped",
-	"ui.keepDisplay",
+	"ui.keepDisplay", "ui.orgTag",
 }
 
 // Settings lists every setting with its value, default and range.
@@ -180,6 +200,8 @@ func settingOf(key string, s Auto, p Prefs) Setting {
 		return Setting{key, bo(!p.NoTrayName), "true", "true, false", false}
 	case "menubar.titleScoped":
 		return Setting{key, bo(p.TrayScoped), "false", "true, false", false}
+	case "ui.orgTag":
+		return Setting{key, cmp.Or(p.OrgTag, "auto"), "auto", "auto, on, off", false}
 	case "ui.keepDisplay":
 		return Setting{key, bo(p.KeepDisplay), "false", "true, false", false}
 	case "usage.headerProbe":
@@ -325,6 +347,14 @@ func (b *Book) Set(key, value string) error {
 		p.TrayScoped = false
 		if !unset {
 			p.TrayScoped, err = boolean()
+		}
+	case "ui.orgTag":
+		p.OrgTag = ""
+		if !unset {
+			if !slices.Contains([]string{"auto", "on", "off"}, value) {
+				err = fmt.Errorf("%s is auto, on or off.", key)
+			}
+			p.OrgTag = value
 		}
 	case "ui.keepDisplay":
 		p.KeepDisplay = false

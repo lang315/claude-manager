@@ -7,7 +7,7 @@ func TestSettings(t *testing.T) {
 	for key, bad := range map[string]string{
 		"autoswitch.threshold": "39.9", "autoswitch.weeklyThreshold": "49.9", "autoswitch.intervalSeconds": "5", "autoswitch.strategy": "worst",
 		"ui.theme": "pink", "updates.check": "maybe", "autoswitch.unhealthyTicks": "0", "nope": "1",
-		"menubar.showAccountName": "maybe", "menubar.titleScoped": "2", "ui.keepDisplay": "maybe",
+		"menubar.showAccountName": "maybe", "menubar.titleScoped": "2", "ui.keepDisplay": "maybe", "ui.orgTag": "sometimes",
 	} {
 		if err := b.Set(key, bad); err == nil {
 			t.Errorf("%s=%s taken", key, bad)
@@ -19,7 +19,7 @@ func TestSettings(t *testing.T) {
 		"autoswitch.includeApiKeyAccounts": "true", "autoswitch.unhealthyTicks": "5", "autoswitch.model": "Fable",
 		"autoswitch.enabled": "true", "ui.theme": "dark", "run.shareHistory": "false", "updates.check": "false",
 		"usage.headerProbe": "true", "menubar.showAccountName": "false", "menubar.titleScoped": "yes",
-		"ui.keepDisplay": "true",
+		"ui.keepDisplay": "true", "ui.orgTag": "off",
 	} {
 		must(t, b.Set(key, v))
 	}
@@ -33,7 +33,7 @@ func TestSettings(t *testing.T) {
 		got["autoswitch.cooldownSeconds"] != "0" || got["autoswitch.strategy"] != WeeklyFirst || got["autoswitch.unhealthyTicks"] != "5" ||
 		got["ui.theme"] != "dark" || got["run.shareHistory"] != "false" || got["updates.check"] != "false" || got["usage.headerProbe"] != "true" ||
 		got["autoswitch.enabled"] != "true" || got["autoswitch.includeApiKeyAccounts"] != "true" || got["autoswitch.model"] != "Fable" || got["autoswitch.hysteresisPct"] != "5" ||
-		got["menubar.showAccountName"] != "false" || got["menubar.titleScoped"] != "true" || got["ui.keepDisplay"] != "true" {
+		got["menubar.showAccountName"] != "false" || got["menubar.titleScoped"] != "true" || got["ui.keepDisplay"] != "true" || got["ui.orgTag"] != "off" {
 		t.Errorf("settings %v", got)
 	}
 	again := &Book{Dir: b.Dir, Vault: b.Vault, Now: b.Now}
@@ -187,5 +187,33 @@ func TestLineFloor(t *testing.T) {
 		if a.Email == bob.Email && a.Line != 40 {
 			t.Errorf("own line %v", a.Line)
 		}
+	}
+}
+
+// claude-swap b2dd874's org_tag_shown: on always, off never, auto (the
+// default) only where another account has the email.
+func TestOrgTagShown(t *testing.T) {
+	b, _, _, _ := switchBook(t)
+	all, err := b.Settings()
+	must(t, err)
+	for _, s := range all {
+		if s.Key == "ui.orgTag" && (s.Value != "auto" || s.Default != "auto" || s.IsSet) {
+			t.Errorf("default %+v", s)
+		}
+	}
+	accts := []Account{{Email: "a@x"}, {Email: "b@x"}, {Email: "a@x"}}
+	for mode, want := range map[string][2]bool{"": {true, false}, "auto": {true, false}, "on": {true, true}, "off": {false, false}} {
+		p := Prefs{OrgTag: mode}
+		if got := [2]bool{p.OrgTagShown("a@x", accts), p.OrgTagShown("b@x", accts)}; got != want {
+			t.Errorf("%q: %v, want %v", mode, got, want)
+		}
+	}
+	must(t, b.Set("ui.orgTag", "on"))
+	if p, _ := b.Prefs(); p.OrgTag != "on" {
+		t.Errorf("prefs %+v", p)
+	}
+	must(t, b.Set("ui.orgTag", ""))
+	if p, _ := b.Prefs(); p.OrgTag != "" {
+		t.Errorf("unset %+v", p)
 	}
 }

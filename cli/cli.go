@@ -632,6 +632,7 @@ func (c *cmd) list(ctx context.Context, asJSON, usableFirst bool) error {
 	}
 	now := c.b.Now()
 	auto, _ := c.b.AutoInEffect()
+	prefs, _ := c.b.Prefs()
 	if usableFirst {
 		sortUsableFirst(accts, auto, now)
 	}
@@ -671,7 +672,7 @@ func (c *cmd) list(ctx context.Context, asJSON, usableFirst bool) error {
 		fmt.Fprintln(w, "No accounts are added yet: claude-manager add adds the one Claude Code uses; Add Account in the app signs in to another.")
 	}
 	for _, a := range accts {
-		head := listHead(a)
+		head := listHead(a, prefs.OrgTagShown(a.Email, accts))
 		if usableFirst {
 			if av := availability(a, auto, now); !av.At.IsZero() {
 				head += "  · usable in " + ago(av.At.Sub(now))
@@ -748,11 +749,12 @@ func (c *cmd) status(ctx context.Context, asJSON bool) error {
 		}
 		return json.NewEncoder(c.out).Encode(doc)
 	}
+	prefs, _ := c.b.Prefs()
 	switch {
 	case i < 0 || accts[i].Email == "":
 		fmt.Fprintln(c.out, "Not signed in to Claude Code.")
 	default: // cswap's status: the account and its usage
-		head := strings.TrimSpace(listHead(accts[i]))
+		head := strings.TrimSpace(listHead(accts[i], prefs.OrgTagShown(accts[i].Email, accts)))
 		if !accts[i].Added {
 			head += " (not managed)"
 		}
@@ -1315,8 +1317,8 @@ func (c *cmd) runDefault(key, folder, why string, share account.Share, args []st
 }
 
 // listHead is an account's first line in list: in use, slot, email, alias,
-// tag, plan, and (disabled) when held out of auto-switch.
-func listHead(a account.Account) string {
+// tag (when ui.orgTag shows it), plan, and (disabled) when held out of auto-switch.
+func listHead(a account.Account, showTag bool) string {
 	mark := " "
 	if a.InUse {
 		mark = "*"
@@ -1336,7 +1338,11 @@ func listHead(a account.Account) string {
 	if a.AutoOff {
 		off = " (disabled)"
 	}
-	return fmt.Sprintf("%s %2s %s%s [%s]%s%s", mark, slotOf(a), a.Email, alias, tag(a), plan, off)
+	org := ""
+	if showTag { // ui.orgTag
+		org = " [" + tag(a) + "]"
+	}
+	return fmt.Sprintf("%s %2s %s%s%s%s%s", mark, slotOf(a), a.Email, alias, org, plan, off)
 }
 
 // listRows are an account's rows in list, as cswap's: each window with

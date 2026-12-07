@@ -75,6 +75,11 @@ func TestListTagsAndWarnings(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(a.b.Dir, "accounts.json"), []byte(`{"accounts":[`+
 		`{"accountUuid":"bob","orgUuid":"org","email":"bob@example.com","alias":"dev","slot":1,"oauthAccount":{"accountUuid":"bob","organizationUuid":"org"}},`+
 		`{"accountUuid":"carol","orgUuid":"org","email":"carol@example.com","orgName":"Acme","plan":"team","slot":2}]}`), 0o600))
+	// ui.orgTag auto hides the tag where no email is shared.
+	if _, out, _ := a.run(t, "", "list"); strings.Contains(out, "[personal]") || strings.Contains(out, "[Acme]") || !strings.Contains(out, "bob@example.com (dev)\n") {
+		t.Errorf("auto: tags %q", out)
+	}
+	a.run(t, "", "config", "set", "ui.orgTag", "on")
 	_, out, _ := a.run(t, "", "list")
 	if !strings.Contains(out, "bob@example.com (dev) [personal]") || !strings.Contains(out, "carol@example.com [Acme]") {
 		t.Errorf("tags %q", out)
@@ -155,8 +160,8 @@ func TestListRows(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
-	if !strings.Contains(listHead(a), "(disabled)") {
-		t.Errorf("head %q", listHead(a))
+	if !strings.Contains(listHead(a, true), "(disabled)") {
+		t.Errorf("head %q", listHead(a, true))
 	}
 }
 
@@ -451,5 +456,34 @@ func TestUsableFirstOrder(t *testing.T) {
 	}
 	if want := "usable@x usable2@x soon@x later@x noend@x unknown@x stale@x"; strings.Join(got, " ") != want {
 		t.Errorf("order %v", got)
+	}
+}
+
+// claude-swap b2dd874: under auto the [org] tag shows only on accounts whose
+// email another account shares, in list and status; off hides it there too,
+// on shows it always. list --json is unchanged.
+func TestOrgTagModes(t *testing.T) {
+	a := newApp(t)
+	must(t, a.v.Put(account.ParkService, "bob/org2", login("bob")))
+	must(t, os.WriteFile(filepath.Join(a.b.Dir, "accounts.json"), []byte(`{"accounts":[`+
+		`{"accountUuid":"bob","orgUuid":"org","email":"bob@example.com","slot":1,"oauthAccount":{"accountUuid":"bob","organizationUuid":"org"}},`+
+		`{"accountUuid":"bob","orgUuid":"org2","email":"bob@example.com","orgName":"Acme","plan":"team","slot":2},`+
+		`{"accountUuid":"carol","orgUuid":"org","email":"carol@example.com","slot":3}]}`), 0o600))
+	for _, c := range []struct {
+		mode string // "" is unset
+		want [3]bool
+	}{{"", [3]bool{true, true, false}}, {"auto", [3]bool{true, true, false}}, {"on", [3]bool{true, true, true}}, {"off", [3]bool{}}} {
+		mode, want := c.mode, c.want
+		a.run(t, "", "config", "set", "ui.orgTag", mode)
+		_, out, _ := a.run(t, "", "list")
+		for i, line := range []string{"bob@example.com [personal]", "bob@example.com [Acme]", "carol@example.com [personal]"} {
+			if strings.Contains(out, line) != want[i] {
+				t.Errorf("%q: %q shown=%v in\n%s", mode, line, !want[i], out)
+			}
+		}
+	}
+	_, out, _ := a.run(t, "", "list", "--json")
+	if !strings.Contains(out, `"organizationName":"Acme"`) || !strings.Contains(out, `"isOrganization"`) {
+		t.Errorf("json %s", out)
 	}
 }
